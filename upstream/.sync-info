@@ -1,5 +1,5 @@
-commit=7b19e7c9504358a4e7ac3d5d70e035e1c758ade1
-timestamp=2026-12-01T18:31:39Z
+commit=08ad3e96f3592764627d6af2ad3657872c124095
+timestamp=2026-12-06T09:49:21Z
 upstream_url=https://github.com/xintaofei/codeg
 upstream_branch=main
-version=0.50.2
+version=0.52.0
