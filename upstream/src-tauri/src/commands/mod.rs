@@ -66,6 +66,7 @@ pub mod file_io;
 pub mod folder_commands;
 pub mod folder_links;
 pub use codeg_core::commands::folders;
+pub use codeg_acp::commands::inbox;
 pub use codeg_work::commands::forge;
 /// The `ui-render` skill and the agents it is enabled for (Skill Packs > UI).
 pub use codeg_harness::commands::generative_ui;
@@ -132,6 +133,9 @@ pub use codeg_core::commands::token_usage;
 pub mod turn_window;
 pub mod usage_limits;
 pub mod version_control;
+pub mod voice;
+#[cfg(feature = "tauri-runtime")]
+pub mod voice_mic;
 #[cfg(feature = "tauri-runtime")]
 pub mod windows;
 pub use codeg_work::commands::work_task;

@@ -428,6 +428,7 @@ async fn async_main(
         )
     };
     let state = Arc::new(AppState {
+        voice: codeg_lib::voice::VoiceService::new(db.conn.clone(), emitter.clone()),
         db,
         connection_manager,
         terminal_manager,
@@ -457,7 +458,16 @@ async fn async_main(
         cli_access,
         extensions_switch: extensions_switch.clone(),
         extensions,
+        direct_pairing: codeg_lib::web::direct_pairing::DirectPairing::global().clone(),
+        relay_runtime: std::sync::OnceLock::new(),
     });
+
+    // Broadcast every turn's end, so each client sees the conversation turn
+    // unread (mirrors lib.rs setup).
+    codeg_lib::commands::conversations::install_turn_end_broadcast(
+        state.emitter.clone(),
+        state.db.conn.clone(),
+    );
     state
         .connection_manager
         .install_chat_channel(state.chat_channel_manager.clone_ref());
@@ -465,6 +475,11 @@ async fn async_main(
     // Logging phase 3: wire the emitter so the Logs viewer's live tail
     // (`logs://appended`) reaches WS clients.
     codeg_lib::logging::attach_event_emitter(state.emitter.clone());
+    // An upgrade by a version older than voice input leaves its engine out.
+    codeg_lib::update::speech::restore_in_background(
+        state.data_dir.clone(),
+        state.system_op_lock.clone(),
+    );
 
     // Apply persisted delegation settings (depth, enabled) before
     // the listener starts accepting so even the first companion request
@@ -669,6 +684,15 @@ async fn async_main(
         state.event_broadcaster.clone(),
         state.emitter.clone(),
         pet_state_handle,
+    ));
+
+    // The inbox's aggregator: every client's phone UI hears `inbox://changed`.
+    tokio::spawn(codeg_lib::inbox_sessions::inbox_subscriber_task(
+        state.acp_event_bus.clone(),
+        state.event_broadcaster.clone(),
+        state.emitter.clone(),
+        state.connection_manager.clone_ref(),
+        state.db.conn.clone(),
     ));
 
     // Spawn the idle sweep so connections abandoned without an explicit
@@ -967,7 +991,12 @@ async fn async_main(
     // standalone parent going away. Not `with_graceful_shutdown`: an open
     // WebSocket would keep it waiting.
     let failed = tokio::select! {
-        served = axum::serve(listener, router) => match served {
+        // The peer address reaches the handlers (`ConnectInfo`): direct
+        // pairing shows it and limits failed attempts by it.
+        served = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        ) => match served {
             Ok(()) => false,
             Err(e) => {
                 tracing::error!("[SERVER] Server error: {}", e);
@@ -1017,6 +1046,7 @@ async fn finish_server(state: &Arc<AppState>) {
     // Release any live office watch preview servers (kill_on_drop is the
     // backstop, but this frees their ports promptly).
     codeg_lib::office_watch::stop_all_office_watches();
+    state.voice.shut_down();
 }
 
 /// Whether whoever runs this server lets it share the screen it runs on with

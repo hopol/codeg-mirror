@@ -172,6 +172,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
+name = "android_log-sys"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84521a3cf562bc62942e294181d9eef17eb38ceb8c68677bc49f144e4c3d4f8d"
+
+[[package]]
+name = "android_logger"
+version = "0.15.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dbb4e440d04be07da1f1bf44fb4495ebd58669372fe0cffa6e48595ac5bd88a3"
+dependencies = [
+ "android_log-sys",
+ "env_filter",
+ "log",
+]
+
+[[package]]
 name = "android_system_properties"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1384,6 +1401,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1391,7 +1417,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "codeg"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "aes-gcm 0.10.3",
  "agent-client-protocol",
@@ -1415,15 +1441,19 @@ dependencies = [
  "codeg-harness",
  "codeg-history",
  "codeg-mcp",
+ "codeg-mobile-core",
  "codeg-personal-agent",
  "codeg-protocol",
+ "codeg-push",
  "codeg-relay",
+ "codeg-relay-client",
  "codeg-relay-proto",
  "codeg-work",
  "core-foundation 0.10.1",
  "core-foundation-sys",
  "cron",
  "dirs 6.0.0",
+ "ed25519-dalek",
  "fix-path-env",
  "flate2",
  "futures",
@@ -1454,6 +1484,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-web-kit",
+ "p256",
  "percent-encoding",
  "portable-pty",
  "prost",
@@ -1513,7 +1544,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-acp"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -1572,7 +1603,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-base"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -1591,7 +1622,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-cli"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "clap",
  "codeg-extension",
@@ -1611,7 +1642,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-computer-helper"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "base64 0.22.1",
  "codeg-protocol",
@@ -1636,7 +1667,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-core"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -1662,12 +1693,14 @@ dependencies = [
  "kill_tree",
  "libc",
  "mac-notification-sys",
+ "objc2",
  "regex",
  "reqwest 0.12.28",
  "sea-orm",
  "sea-orm-migration",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-plugin-notification",
  "temp-env",
@@ -1686,7 +1719,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-db-schema"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1700,7 +1733,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-extension"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "async-trait",
  "codeg-base",
@@ -1726,7 +1759,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-harness"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1778,7 +1811,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-history"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "agent-client-protocol",
  "base64 0.22.1",
@@ -1812,7 +1845,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-macros"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1821,7 +1854,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-mcp"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "codeg-base",
  "codeg-protocol",
@@ -1836,8 +1869,69 @@ dependencies = [
 ]
 
 [[package]]
+name = "codeg-mobile"
+version = "2.3.0"
+dependencies = [
+ "base64 0.22.1",
+ "codeg-mobile-core",
+ "codeg-relay-client",
+ "codeg-relay-proto",
+ "futures-util",
+ "libc",
+ "log",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-barcode-scanner",
+ "tauri-plugin-codeg-native",
+ "tauri-plugin-codeg-secrets",
+ "tauri-plugin-haptics",
+ "tauri-plugin-log",
+ "tauri-plugin-opener",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "codeg-mobile-core"
+version = "2.0.0"
+dependencies = [
+ "aes-gcm 0.10.3",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "codeg-relay",
+ "codeg-relay-client",
+ "codeg-relay-proto",
+ "flate2",
+ "futures-util",
+ "hkdf 0.12.4",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "p256",
+ "rand 0.8.8",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.26.2",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "codeg-personal-agent"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1878,7 +1972,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-protocol"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1919,7 +2013,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-relay"
-version = "0.1.4"
+version = "0.1.6"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1946,8 +2040,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "codeg-relay-client"
+version = "0.60.0"
+dependencies = [
+ "bytes",
+ "codeg-relay",
+ "codeg-relay-proto",
+ "futures-util",
+ "rand 0.8.8",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.26.2",
+ "tracing",
+ "url",
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
 name = "codeg-relay-proto"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "base64 0.22.1",
  "data-encoding",
@@ -1966,8 +2081,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "codeg-speech"
+version = "0.60.0"
+dependencies = [
+ "codeg-protocol",
+ "log",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "transcribe-cpp",
+]
+
+[[package]]
 name = "codeg-work"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -2806,6 +2933,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der 0.8.3",
+ "digest 0.11.3",
  "elliptic-curve",
  "signature 3.0.0",
  "spki 0.8.1",
@@ -2934,6 +3062,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "env_filter"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1bf3c259d255ca70051b30e2e95b5446cdb8949ac4cd22c0d7fd634d89f568e2"
+dependencies = [
+ "log",
+ "regex",
+]
+
+[[package]]
 name = "env_home"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3021,6 +3159,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
  "simd-adler32",
+]
+
+[[package]]
+name = "fern"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4316185f709b23713e41e3195f90edef7fb00c3ed4adc79769cf09cc762a3b29"
+dependencies = [
+ "log",
 ]
 
 [[package]]
@@ -3972,7 +4119,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
- "webpki-roots",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -5391,6 +5538,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "num_threads"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cabcc654086861f9e1bc5115258de62ef92c79b20f4615a1b0cc57c4e82027d4"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "objc2"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6771,7 +6927,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams 0.4.2",
  "web-sys",
- "webpki-roots",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -7797,6 +7953,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
 dependencies = [
+ "digest 0.11.3",
  "rand_core 0.10.1",
 ]
 
@@ -8025,7 +8182,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
- "webpki-roots",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -8611,6 +8768,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "tauri-plugin-barcode-scanner"
+version = "2.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "485cbcf227f04117e930be748ea71d835900466dcd1d455d5ec284d36107a305"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tauri-plugin-codeg-native"
+version = "2.3.0"
+dependencies = [
+ "plist",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+]
+
+[[package]]
+name = "tauri-plugin-codeg-secrets"
+version = "2.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+]
+
+[[package]]
 name = "tauri-plugin-deep-link"
 version = "2.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8686,6 +8878,41 @@ dependencies = [
  "tauri",
  "tauri-plugin",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tauri-plugin-haptics"
+version = "2.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4ab6c843ce8255031547e6332c348ad8f2fbcb703f17b52a1a0dfacc5ad0e00"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tauri-plugin-log"
+version = "2.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9d089b339ceba1861450f12c1e43bd270c2a3e6c35a6d700fe8e64f7793c1a6"
+dependencies = [
+ "android_logger",
+ "fern",
+ "log",
+ "objc2",
+ "objc2-foundation",
+ "serde",
+ "serde_json",
+ "serde_repr",
+ "swift-rs",
+ "tauri",
+ "tauri-plugin",
+ "thiserror 2.0.21",
+ "time",
 ]
 
 [[package]]
@@ -9013,7 +9240,9 @@ checksum = "cdb87b95ec50ddfa440816d227a17b2ccbdda963a316a727fda0fc4334f7d134"
 dependencies = [
  "deranged",
  "js-sys",
+ "libc",
  "num-conv",
+ "num_threads",
  "powerfmt",
  "serde_core",
  "time-core",
@@ -9129,9 +9358,13 @@ dependencies = [
  "futures-util",
  "log",
  "native-tls",
+ "rustls",
+ "rustls-pki-types",
  "tokio",
  "tokio-native-tls",
+ "tokio-rustls",
  "tungstenite 0.26.2",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -9403,6 +9636,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "transcribe-cpp"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed958c9cb5e615db6d234747d45c02d20dafd7f61a67a89fde9c4cba4523ebba"
+dependencies = [
+ "log",
+ "thiserror 2.0.21",
+ "transcribe-cpp-sys",
+ "transcribe-cpp-types",
+]
+
+[[package]]
+name = "transcribe-cpp-sys"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f20aca77f01e07a7080ee850286b03518e65514b7478348287d2c7a7c69473e"
+dependencies = [
+ "cmake",
+ "serde_json",
+]
+
+[[package]]
+name = "transcribe-cpp-types"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e7f97482b15eaef61f3233de7ddbf6b0fcef437e87df2f714408c4b79112d91"
+
+[[package]]
 name = "tray-icon"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9443,6 +9704,8 @@ dependencies = [
  "log",
  "native-tls",
  "rand 0.9.5",
+ "rustls",
+ "rustls-pki-types",
  "sha1 0.10.7",
  "thiserror 2.0.21",
  "utf-8",
@@ -9910,6 +10173,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
 dependencies = [
  "rustls-pki-types",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "0.26.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
+dependencies = [
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]

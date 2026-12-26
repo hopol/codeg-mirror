@@ -91,6 +91,7 @@ groups![
     group_01, group_02, group_03, group_04, group_05, group_06, group_07, group_08, group_09,
     group_10, group_11, group_12, group_13, group_14, group_15, group_16, group_17, group_18,
     group_19, group_20, group_21, group_22, group_23, group_24, extensions, relay, direct,
+    voice,
 ];
 
 /// `crate::commands::browser`
@@ -167,6 +168,7 @@ mod group_02 {
         crate::commands::conversations::update_conversation_status,
         crate::commands::conversations::update_conversation_title,
         crate::commands::conversations::update_conversation_pinned,
+        crate::commands::conversations::mark_conversation_read,
         crate::commands::conversations::delete_conversation,
         crate::commands::conversations::move_conversations,
         crate::commands::assistants::assistant_list,
@@ -605,7 +607,7 @@ mod group_13 {
     }
 }
 
-/// `crate::commands::acp`
+/// `crate::commands::acp`, `crate::commands::inbox`
 mod group_14 {
     command_group! {
         crate::commands::acp::acp_preflight,
@@ -629,6 +631,7 @@ mod group_14 {
         crate::commands::acp::acp_disconnect,
         crate::commands::acp::acp_touch_connection,
         crate::commands::acp::acp_list_connections,
+        crate::commands::inbox::get_inbox_summary,
         crate::commands::acp::acp_get_session_snapshot,
         crate::commands::acp::acp_get_session_snapshot_by_conversation,
         crate::commands::acp::acp_find_connection_for_conversation,
@@ -948,6 +951,7 @@ mod group_22 {
         crate::commands::file_io::save_pasted_attachment,
         crate::commands::clipboard::copy_files_to_clipboard,
         crate::commands::clipboard::read_clipboard_files,
+        crate::commands::clipboard::read_primary_selection,
         crate::commands::config_sync::config_sync_export_file,
         crate::commands::config_sync::config_sync_peek_file,
         crate::commands::config_sync::config_sync_import_file,
@@ -1060,6 +1064,7 @@ mod extensions {
         crate::commands::extensions::extensions_settings_reset,
         crate::commands::extensions::extensions_settings_set_secret,
         crate::commands::extensions::extensions_set_auto_answer_permissions,
+        crate::commands::extensions::extensions_set_keep_pages_alive,
         crate::commands::extensions::extensions_open_url_origins,
         crate::commands::extensions::extensions_set_open_url_origin,
         crate::commands::extensions::extensions_sources_get,
@@ -1084,6 +1089,8 @@ mod relay {
         crate::commands::relay::relay_set_srn_region,
         crate::commands::relay::relay_refresh_srn_regions,
         crate::commands::relay::relay_measure_srn_regions,
+        crate::commands::relay::relay_get_srn_account_auto_approve,
+        crate::commands::relay::relay_set_srn_account_auto_approve,
         crate::commands::relay::relay_add_own,
         crate::commands::relay::relay_update_own,
         crate::commands::relay::relay_remove_own,
@@ -1105,6 +1112,32 @@ mod direct {
         crate::commands::direct_devices::direct_devices_list,
         crate::commands::direct_devices::direct_devices_remove,
         crate::commands::direct_devices::direct_devices_remove_all,
+        crate::commands::direct_devices::direct_devices_pairing_start,
+        crate::commands::direct_devices::direct_devices_pairing_cancel,
+        crate::commands::direct_devices::direct_devices_list_approvals,
+        crate::commands::direct_devices::direct_devices_decide_approval,
+    }
+}
+
+/// `crate::commands::voice`, `crate::commands::voice_mic`, voice input
+mod voice {
+    command_group! {
+        crate::commands::voice::voice_get_status,
+        crate::commands::voice::voice_get_settings,
+        crate::commands::voice::voice_set_settings,
+        crate::commands::voice::voice_model_download,
+        crate::commands::voice::voice_model_cancel,
+        crate::commands::voice::voice_model_delete,
+        crate::commands::voice::voice_prepare,
+        crate::commands::voice::voice_cloud_test,
+        crate::commands::voice::voice_start,
+        crate::commands::voice::voice_append,
+        crate::commands::voice::voice_finish,
+        crate::commands::voice::voice_polish_prepare,
+        crate::commands::voice::voice_polish,
+        crate::commands::voice::voice_cancel,
+        crate::commands::voice_mic::voice_mic_permission,
+        crate::commands::voice_mic::voice_open_mic_settings,
     }
 }
 

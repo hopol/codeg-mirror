@@ -116,6 +116,11 @@ fn desktop_app_state(app: &tauri::AppHandle) -> AppState {
     use tauri::Manager;
 
     AppState {
+        // The desktop's own, so a phone and a window share one engine.
+        voice: app
+            .state::<Arc<crate::voice::VoiceService>>()
+            .inner()
+            .clone(),
         // The service and access the desktop built at startup, so a CLI
         // reaching this web service and one on the loopback see the same runs.
         cli_runs: app
@@ -243,5 +248,8 @@ fn desktop_app_state(app: &tauri::AppHandle) -> AppState {
             .state::<Arc<crate::extensions::ExtensionHost>>()
             .inner()
             .clone(),
+        // The one the desktop's own commands use.
+        direct_pairing: crate::web::direct_pairing::DirectPairing::global().clone(),
+        relay_runtime: std::sync::OnceLock::new(),
     }
 }

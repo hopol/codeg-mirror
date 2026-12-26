@@ -57,10 +57,13 @@ pub use codeg_core::keyring_store;
 pub use codeg_core::logging;
 pub use codeg_core::models;
 pub use codeg_core::network;
+pub use codeg_core::voice;
+pub use codeg_work::voice_polish;
 pub use codeg_core::office_watch;
 pub use codeg_acp::parsers;
 pub use codeg_base::paths;
 pub use codeg_personal_agent::personal_agent;
+pub mod inbox_sessions;
 pub mod pet_sessions;
 pub mod pet_state_mapper;
 pub mod pets;
@@ -80,6 +83,8 @@ pub use codeg_harness::skills;
 /// Signing in to SpaceRing (SRN): the account API client (both runtimes)
 /// and the desktop's account (desktop only).
 pub mod srn;
+#[cfg(feature = "tauri-runtime")]
+mod startup_error;
 pub mod supervise;
 pub use codeg_acp::text_generation;
 pub use codeg_acp::terminal;
@@ -87,6 +92,8 @@ pub use codeg_history::turn_timings;
 pub mod update;
 pub use codeg_acp::usage_limits;
 pub mod web;
+#[cfg(feature = "tauri-runtime")]
+mod webview_focus;
 #[cfg(feature = "tauri-runtime")]
 mod webview_visibility;
 pub use codeg_work::work_task;
@@ -189,6 +196,9 @@ mod tauri_app {
             tm.kill_all();
         }
         crate::office_watch::stop_all_office_watches();
+        if let Some(voice) = app.try_state::<std::sync::Arc<crate::voice::VoiceService>>() {
+            voice.shut_down();
+        }
         if let Some(cm) = app.try_state::<ConnectionManager>() {
             tauri::async_runtime::block_on(cm.disconnect_all());
         }
@@ -918,23 +928,45 @@ mod tauri_app {
                     )),
                 };
                 if let Some(message) = refused {
-                    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
-                    let handle = app.handle().clone();
-                    app.dialog()
-                        .message(message)
-                        .title("Codeg")
-                        .kind(MessageDialogKind::Error)
-                        .show(move |_| handle.exit(1));
+                    crate::startup_error::show_and_quit(app.handle(), message);
                     return Ok(());
                 }
 
                 let app_version = env!("CARGO_PKG_VERSION");
-                let database = tauri::async_runtime::block_on(db::init_database(
+                let database = match tauri::async_runtime::block_on(db::init_database(
                     &effective_data_dir,
                     app_version,
-                ))
-                .map_err(|e| e.to_string())?;
+                )) {
+                    Ok(database) => database,
+                    // Said, not returned: an error out of setup ends the
+                    // process with nothing on screen.
+                    Err(e) => {
+                        let db_path = effective_data_dir.join(db::database_file_name());
+                        tracing::error!(
+                            "[startup] cannot open the database {}: {e}",
+                            db_path.display()
+                        );
+                        crate::startup_error::show_and_quit(
+                            app.handle(),
+                            crate::startup_error::database_message(
+                                &e,
+                                &db_path,
+                                crate::logging::panic_hook::log_file_dir(),
+                            ),
+                        );
+                        return Ok(());
+                    }
+                };
                 app.manage(database);
+
+                // Broadcast every turn's end, so each client sees the
+                // conversation turn unread. As soon as there is a database:
+                // before anything that can end a turn starts (the chat
+                // channels, the relay, the extension host, the web service).
+                crate::commands::conversations::install_turn_end_broadcast(
+                    web::event_bridge::EventEmitter::from_app(app.handle()),
+                    app.state::<db::AppDatabase>().conn.clone(),
+                );
 
                 // "Experimental: Extensions", read once (mirrored in
                 // `bin/codeg_server.rs`): before anything that asks it — the
@@ -1254,6 +1286,30 @@ mod tauri_app {
                     );
                 }
 
+                // The inbox's aggregator (`inbox://changed`), for every
+                // client's phone UI — a browser on the desktop's web service
+                // too.
+                {
+                    let bus = app
+                        .state::<std::sync::Arc<crate::acp::InternalEventBus>>()
+                        .inner()
+                        .clone();
+                    let broadcaster = app
+                        .state::<std::sync::Arc<web::event_bridge::WebEventBroadcaster>>()
+                        .inner()
+                        .clone();
+                    let emitter = web::event_bridge::EventEmitter::from_app(app.handle());
+                    let manager = app.state::<ConnectionManager>().inner().clone_ref();
+                    let db_conn = app.state::<db::AppDatabase>().conn.clone();
+                    tauri::async_runtime::spawn(crate::inbox_sessions::inbox_subscriber_task(
+                        bus,
+                        broadcaster,
+                        emitter,
+                        manager,
+                        db_conn,
+                    ));
+                }
+
                 // Delegation broker + UDS listener. Built from the managed
                 // ConnectionManager + DB so spawn / depth-lookup work against
                 // live state. Managed alongside the existing per-resource
@@ -1454,6 +1510,19 @@ mod tauri_app {
                         bus,
                         Some(broker_for_lifecycle),
                     ));
+                }
+
+                // Voice input, for the windows' commands and the web service
+                // started below alike.
+                {
+                    let voice = crate::voice::VoiceService::new(
+                        app.state::<db::AppDatabase>().conn.clone(),
+                        crate::web::event_bridge::EventEmitter::from_app(app.handle()),
+                    );
+                    if let Ok(dir) = app.path().resource_dir() {
+                        voice.set_resource_dir(dir);
+                    }
+                    app.manage(voice);
                 }
 
                 // Headless `codeg-cli` runs: the service and its loopback

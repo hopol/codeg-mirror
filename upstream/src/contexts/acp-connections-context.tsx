@@ -677,6 +677,7 @@ type Action =
   | { type: "CONNECTION_REMOVED"; contextKey: string }
   | { type: "REMOVE_ALL" }
   | { type: "REKEY_CONNECTION"; fromKey: string; toKey: string }
+  | { type: "VIEWER_PROMOTED"; contextKey: string }
   | {
       type: "STATUS_CHANGED"
       contextKey: string
@@ -938,9 +939,9 @@ type Action =
       message: string
       /** The agent's own words, as opposed to codeg's verdict. */
       fromAgent: boolean
-      /** `message` also streamed as reply text, which the line replaces
+      /** The reply text that told this failure, which the line replaces
        *  (`SessionFailureRecord.echoed_in_reply`). */
-      echoedInReply?: boolean
+      echoedText?: string
       /** The failure record's category is `limit`. */
       limit?: boolean
       failedAt?: number
@@ -1855,7 +1856,7 @@ function ensureLiveMessage(prev: LiveMessage | null): LiveMessage {
 }
 
 /**
- * `content` without the failure account `message` a reply chunk told (see
+ * `content` without the failure account `echo` a reply chunk told (see
  * `SessionFailureRecord.echoed_in_reply`): its LAST occurrence in the last
  * main-thread text block is cut out — anything the agent appended after it
  * (Antigravity's citation notice) stays — and the block goes once nothing is
@@ -1871,10 +1872,10 @@ function ensureLiveMessage(prev: LiveMessage | null): LiveMessage {
  */
 export function dropEchoedFailureText(
   content: LiveContentBlock[],
-  message: string,
+  echo: string,
   continued = false
 ): LiveContentBlock[] {
-  const account = message.trim()
+  const account = echo.trim()
   if (!account) return content
   let index = -1
   for (let i = content.length - 1; i >= 0; i--) {
@@ -2561,6 +2562,14 @@ function connectionsReducer(
 
     case "REMOVE_ALL":
       return new Map()
+
+    case "VIEWER_PROMOTED": {
+      const conn = state.get(action.contextKey)
+      if (!conn?.isViewer) return state
+      const next = new Map(state)
+      next.set(action.contextKey, { ...conn, isViewer: false })
+      return next
+    }
 
     case "REKEY_CONNECTION": {
       const conn = state.get(action.fromKey)
@@ -3488,8 +3497,8 @@ function connectionsReducer(
       // The account already streamed as reply text (Antigravity tells a dead
       // executor as an ordinary reply chunk, and only its trajectory says it
       // ended the turn): the line takes those words' place, as on reload.
-      const content = action.echoedInReply
-        ? dropEchoedFailureText(prev.content, message)
+      const content = action.echoedText
+        ? dropEchoedFailureText(prev.content, action.echoedText)
         : prev.content
       const next = new Map(state)
       next.set(action.contextKey, {
@@ -3697,7 +3706,8 @@ function connectionsReducer(
 // ── Ref-based store (replaces useReducer + Context) ──
 
 /**
- * A `connect()` that has started but has not yet produced a store entry.
+ * A `connect()` that has started but has not yet produced a store entry (on a
+ * reconnect the dropped connection's entry is still there meanwhile).
  *
  * The whole establishment leg — agent spawn, ACP `initialize`, then
  * `session/resume|load|new` — happens inside ONE `await acpConnect(...)`, and
@@ -3848,6 +3858,14 @@ export type LiveMessageSink = (
   isLive: boolean
 ) => void
 
+interface RegisteredLiveMessageSink {
+  sink: LiveMessageSink
+  runtimeConversationId?: number
+  /** The view's connection entry, once removed: a closing view's connection
+   *  can go before its sink does. */
+  removed?: ConnectionState
+}
+
 export interface AcpActionsValue {
   connect(
     contextKey: string,
@@ -3968,8 +3986,16 @@ export interface AcpActionsValue {
    * panel's per-token mirror effect. Returns an unregister fn (idempotent —
    * only removes the entry if it still points at this sink). See
    * `LiveMessageSink`.
+   *
+   * `runtimeConversationId` names the runtime session the sink writes. Views
+   * of one connection that write the same session take turns: only the first
+   * of them mirrors (see `mirrorsLiveMessage`).
    */
-  registerLiveMessageSink(contextKey: string, sink: LiveMessageSink): () => void
+  registerLiveMessageSink(
+    contextKey: string,
+    sink: LiveMessageSink,
+    runtimeConversationId?: number
+  ): () => void
   /**
    * Clear `loadError` (and its `loadErrorCommand`) set by a `session/load`
    * failure so the next auto-connect attempt isn't gated by stale failure
@@ -4672,7 +4698,43 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // Per-contextKey liveMessage sinks. Fired synchronously from `dispatch` when a
   // connection's liveMessage reference changes, mirroring it into the runtime
   // store outside React (see `LiveMessageSink`). A ref → no re-renders.
-  const liveMessageSinksRef = useRef(new Map<string, LiveMessageSink>())
+  const liveMessageSinksRef = useRef(
+    new Map<string, RegisteredLiveMessageSink>()
+  )
+
+  /**
+   * Whether `contextKey`'s live message is the one its runtime session shows.
+   *
+   * Two views of one conversation (a tab and the drawer) each fold the same
+   * events into their own entry, under their own message id and on their own
+   * flush timer, and both sinks write one runtime session. Letting both write
+   * swapped the running reply between two ids on every flush, and could leave
+   * it in the transcript twice when the turn ended. So one entry writes: the
+   * first in the store (the owner, which was there before its viewers), until
+   * its view closes or its connection ends.
+   */
+  const mirrorsLiveMessage = useCallback(
+    (connections: ConnectionsMap, contextKey: string): boolean => {
+      const sinks = liveMessageSinksRef.current
+      const target = sinks.get(contextKey)?.runtimeConversationId
+      const connectionId = connections.get(contextKey)?.connectionId
+      if (target === undefined || connectionId === undefined) return true
+      for (const [key, conn] of connections) {
+        if (key === contextKey) return true
+        if (
+          conn.connectionId === connectionId &&
+          conn.liveMessage !== null &&
+          conn.status !== "disconnected" &&
+          conn.status !== "error" &&
+          sinks.get(key)?.runtimeConversationId === target
+        ) {
+          return false
+        }
+      }
+      return true
+    },
+    []
+  )
 
   // Activity tracking (no re-renders)
   const lastActivityRef = useRef(new Map<string, number>())
@@ -4961,8 +5023,11 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         action.type !== "STREAM_BATCH" &&
         action.type !== "BATCH_TOOL_CALL_UPDATES"
       ) {
-        for (const key of prev.keys()) {
-          if (!next.has(key)) discardStreamingKey(key)
+        for (const [key, conn] of prev) {
+          if (next.has(key)) continue
+          discardStreamingKey(key)
+          const sink = liveMessageSinksRef.current.get(key)
+          if (sink) sink.removed = conn
         }
       }
 
@@ -4991,11 +5056,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // the panel and the runtime-store-driven message list then re-render off a
       // consistent snapshot (not relying on React batching to reconcile the two).
       const mirrorLiveMessage = (key: string) => {
-        const sink = liveMessageSinksRef.current.get(key)
+        const sink = liveMessageSinksRef.current.get(key)?.sink
         if (!sink) return
         const nextConn = next.get(key)
         if (!nextConn || nextConn.liveMessage == null) return
         if (nextConn.liveMessage === prev.get(key)?.liveMessage) return
+        if (!mirrorsLiveMessage(next, key)) return
         sink(nextConn.liveMessage, nextConn.status === "prompting")
       }
 
@@ -5090,6 +5156,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     },
     [
       discardStreamingKey,
+      mirrorsLiveMessage,
       notifyKeyListeners,
       notifyAllKeyListeners,
       refreshAttention,
@@ -5181,8 +5248,13 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   )
 
   const registerLiveMessageSink = useCallback(
-    (contextKey: string, sink: LiveMessageSink) => {
-      liveMessageSinksRef.current.set(contextKey, sink)
+    (
+      contextKey: string,
+      sink: LiveMessageSink,
+      runtimeConversationId?: number
+    ) => {
+      const entry: RegisteredLiveMessageSink = { sink, runtimeConversationId }
+      liveMessageSinksRef.current.set(contextKey, entry)
       // Replay the CURRENT liveMessage immediately, matching the removed mirror
       // effect's setup write. A panel can mount/remount over a connection that
       // already holds a non-null liveMessage — connection reuse, a viewer
@@ -5190,19 +5262,42 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // paused (e.g. blocked on a permission/question) no further delta would
       // arrive to trigger the sink. Without this replay the runtime store, and
       // thus the message list, would stay blank/stale until the next change.
-      const conn = storeRef.current.connections.get(contextKey)
-      if (conn?.liveMessage != null) {
+      const { connections } = storeRef.current
+      const conn = connections.get(contextKey)
+      if (
+        conn?.liveMessage != null &&
+        mirrorsLiveMessage(connections, contextKey)
+      ) {
         sink(conn.liveMessage, conn.status === "prompting")
       }
       return () => {
         // Idempotent: only drop the entry if it still points at this sink (a
         // remount may have already replaced it).
-        if (liveMessageSinksRef.current.get(contextKey) === sink) {
-          liveMessageSinksRef.current.delete(contextKey)
+        const sinks = liveMessageSinksRef.current
+        if (sinks.get(contextKey) !== entry) return
+        sinks.delete(contextKey)
+        // The view that writes this session from here on may be ahead of the
+        // one leaving, and a paused turn brings no delta to say so. One that
+        // is behind may still show a turn that has already ended.
+        const { connections: current } = storeRef.current
+        const leaving = current.get(contextKey) ?? entry.removed
+        if (runtimeConversationId === undefined || !leaving) return
+        for (const [key, other] of current) {
+          const next = sinks.get(key)
+          if (
+            next?.runtimeConversationId === runtimeConversationId &&
+            other.connectionId === leaving.connectionId &&
+            other.lastAppliedSeq >= leaving.lastAppliedSeq &&
+            other.liveMessage != null &&
+            other.status === "prompting" &&
+            mirrorsLiveMessage(current, key)
+          ) {
+            next.sink(other.liveMessage, true)
+          }
         }
       }
     },
-    []
+    [mirrorsLiveMessage]
   )
 
   const clearAcpLoadError = useCallback(
@@ -5832,6 +5927,10 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           })
         case "turn_failed_max_tokens":
           return t("backendErrors.turnFailedMaxTokens", {
+            agent: agentLabel,
+          })
+        case "turn_failed_context_full":
+          return t("backendErrors.turnFailedContextFull", {
             agent: agentLabel,
           })
         case "turn_failed_max_turn_requests":
@@ -6622,8 +6721,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
                 own ||
                 tFailure(sessionFailureCategoryLabelKey(e.record.category)),
               fromAgent: own.length > 0,
-              echoedInReply:
-                own.length > 0 && e.record.echoed_in_reply === true,
+              echoedText: e.record.echoed_in_reply
+                ? (e.record.echoed_text ?? own)
+                : undefined,
               limit: e.record.category === "limit",
               failedAt: Date.now(),
             })
@@ -6792,7 +6892,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
               retryDelayMs: e.retry_delay_ms ?? null,
               reportsError: e.message.trim().length > 0,
             },
-            echoedText: e.echoed_in_reply ? e.message : undefined,
+            echoedText: e.echoed_in_reply
+              ? (e.echoed_text ?? e.message)
+              : undefined,
           })
           break
         }
@@ -7820,6 +7922,48 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     }
   }, [heldOpenKeys, isConnectionLiveOnBackend, markConnectionGone])
 
+  /**
+   * Let go of `contextKey`'s connection without ending it, when another view
+   * in this window still shows it: that view takes over as the owner. Returns
+   * false when nobody else does, and the caller tears the connection down.
+   *
+   * For a view that merely went away (closed, or swept as idle). Ending the
+   * agent there would drop the session under the view still open. An explicit
+   * disconnect, restart or agent switch does mean to end it.
+   */
+  const handOffConnection = useCallback(
+    (contextKey: string, connectionId: string): boolean => {
+      let heir: ConnectionState | null = null
+      for (const [key, conn] of storeRef.current.connections) {
+        if (
+          key === contextKey ||
+          conn.connectionId !== connectionId ||
+          conn.isDelegationChild ||
+          conn.status === "disconnected" ||
+          conn.status === "error"
+        ) {
+          continue
+        }
+        heir = conn
+        break
+      }
+      if (!heir) return false
+      dispatch({ type: "VIEWER_PROMOTED", contextKey: heir.contextKey })
+      captureIdentityBeforeRemoval(contextKey)
+      teardownAttachSubscription(contextKey)
+      releaseConnectionRoute(connectionId, contextKey)
+      lastActivityRef.current.delete(contextKey)
+      dispatch({ type: "CONNECTION_REMOVED", contextKey })
+      return true
+    },
+    [
+      captureIdentityBeforeRemoval,
+      dispatch,
+      releaseConnectionRoute,
+      teardownAttachSubscription,
+    ]
+  )
+
   // ── Idle sweep timer ──
   // Complements the backend keepalive: this sweep targets connections
   // that are NOT in `openTabKeys ∪ {activeKey}` — i.e. connections the
@@ -7871,6 +8015,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       }
 
       for (const { contextKey, connectionId } of toDisconnect) {
+        if (handOffConnection(contextKey, connectionId)) continue
         void acpDisconnect(connectionId, true)
           .catch((error: unknown) => isConnectionGoneError(error))
           .then((released) => {
@@ -7897,6 +8042,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   }, [
     captureIdentityBeforeRemoval,
     dispatch,
+    handOffConnection,
     heldOpenKeys,
     releaseConnectionRoute,
     teardownAttachSubscription,
@@ -8334,9 +8480,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           }
         }
 
-        // Orphan rescue: when no entry exists at this contextKey but an
-        // alive connection with the same sessionId exists at another
-        // contextKey, rekey instead of creating a fresh backend connection.
+        // Orphan rescue only moves an owner once its view has let go of it.
+        // Concurrent views of the same session must go through discovery.
         // This handles tab close+reopen for newly-created conversations:
         // the original tab's contextKey (e.g. "new-XXXX") differs from
         // the canonical sidebar-reopen contextKey (e.g. "conv-{folderId}-
@@ -8344,10 +8489,23 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // in-flight live state (live_message, pending_permission, etc.)
         // that we want to preserve across the remount.
         if (!existing && sessionId) {
+          const held = heldOpenKeys()
+          const { connections, activeKey, keyListeners } = storeRef.current
           let orphanKey: string | null = null
           let orphanConn: ConnectionState | null = null
-          for (const [key, conn] of storeRef.current.connections) {
-            if (key === contextKey) continue
+          for (const [key, conn] of connections) {
+            // A mounted useConnection still subscribes after another view
+            // takes focus, even if the first view isn't a registered tab.
+            if (
+              key === contextKey ||
+              key === activeKey ||
+              held.has(key) ||
+              keyListeners.has(key) ||
+              conn.isViewer ||
+              conn.isDelegationChild
+            ) {
+              continue
+            }
             if (
               conn.sessionId === sessionId &&
               conn.agentType === agentType &&
@@ -8380,9 +8538,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             const lastActivity = lastActivityRef.current.get(orphanKey)
             lastActivityRef.current.delete(orphanKey)
             lastActivityRef.current.set(contextKey, lastActivity ?? Date.now())
-            if (storeRef.current.activeKey === orphanKey) {
-              setActiveKey(contextKey)
-            }
             // Migrate any active attach subscription from the orphan key to
             // the new key. The handlers' contextKey was captured by closure
             // at attach time, so a simple Map rename would leave events
@@ -8543,6 +8698,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           agentType,
           workingDir: nextWorkingDir,
         })
+        // The entry speaks for itself from here: with the marker still up, one
+        // that fails while its snapshot loads would read as still connecting.
+        setConnectPending(contextKey, null)
 
         // Subscribe-with-Snapshot path. When the active transport supports
         // the attach protocol (currently web mode), the per-connection WS
@@ -8707,6 +8865,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       consumeBufferedEvents,
       dispatch,
       flushStreamingQueue,
+      heldOpenKeys,
       isConnectionLiveOnBackend,
       isConnectionReferencedLocally,
       localOwnerKeyOf,
@@ -8715,7 +8874,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       releaseConnectionRoute,
       resolveConnectBlockState,
       seedDelegationsFromSnapshot,
-      setActiveKey,
       setConnectError,
       setConnectPending,
       setupAttachSubscription,
@@ -8775,6 +8933,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         dispatch({ type: "CONNECTION_REMOVED", contextKey })
         return true
       }
+      if (onlyIfIdle && handOffConnection(contextKey, conn.connectionId)) {
+        return true
+      }
       // A failed backend teardown must not strand the local entry: propagating
       // would leak the attach subscription and leave an entry that makes the
       // next `connect()` take its "already connected" fast path, which is
@@ -8809,6 +8970,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     [
       captureIdentityBeforeRemoval,
       dispatch,
+      handOffConnection,
       releaseConnectionRoute,
       retireTurnFailures,
       setConnectError,
@@ -9292,11 +9454,14 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     async (contextKey: string, requestId: string, optionId: string) => {
       const conn = storeRef.current.connections.get(contextKey)
       if (!conn) {
-        console.error(
-          "[AcpConnections] respondPermission: no connection for",
-          contextKey
+        // Throw, don't silently return (as `answerQuestion` below): the
+        // permission card awaits this and holds its options disabled and its
+        // collapse locked until it settles. A quiet resolve clears nothing, so
+        // the card would sit "sending" for good; the throw routes to its
+        // retryable inline error instead.
+        throw new Error(
+          `[AcpConnections] respondPermission: no connection for ${contextKey}`
         )
-        return
       }
       try {
         lastActivityRef.current.set(contextKey, Date.now())
