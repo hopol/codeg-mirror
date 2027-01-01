@@ -47,6 +47,7 @@ use codeg_protocol::agent::{
 };
 use sea_orm::{DatabaseConnection, EntityTrait};
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 
 use self::receipt::Word;
 use crate::acp::connection::hosted;
@@ -98,7 +99,7 @@ pub(crate) use self::another_agent::{drop_mode, Handed, MODE_OPTION};
 pub(crate) use self::one_look::OneLook;
 
 /// How long an account that has no session open may take to say which models
-/// it offers. Asking goes on behind that, for the next time.
+/// it offers. Asking goes on behind that, and clients hear when it came.
 const MODELS_WAIT: Duration = Duration::from_secs(20);
 
 /// How long the agent may take to stop one background task.
@@ -160,6 +161,27 @@ struct RealAccounts {
     db: AppDatabase,
     data_dir: PathBuf,
     manager: ConnectionManager,
+    emitter: EventEmitter,
+}
+
+/// What `asking` comes to within `wait`. `late` is called with what comes after
+/// that.
+async fn within<T: Send + 'static>(
+    wait: Duration,
+    mut asking: JoinHandle<T>,
+    late: impl FnOnce(T) + Send + 'static,
+) -> Option<T> {
+    match tokio::time::timeout(wait, &mut asking).await {
+        Ok(said) => said.ok(),
+        Err(_) => {
+            tokio::spawn(async move {
+                if let Ok(said) = asking.await {
+                    late(said);
+                }
+            });
+            None
+        }
+    }
 }
 
 #[async_trait]
@@ -199,24 +221,38 @@ impl Accounts for RealAccounts {
             }
         };
         let binding = launch.credential_binding.clone();
-        // On a task of its own: given up on, it still closes its session.
-        let probe = tokio::spawn(async move {
-            manager
+        let (asked, signed_in) = (instance.clone(), binding.clone());
+        // On a task of its own: given up on, it still closes its session, and
+        // what it says is kept.
+        let asking = tokio::spawn(async move {
+            let offered = manager
                 .probe_agent_options(None, launch, Default::default())
-                .await
+                .await;
+            match offered {
+                Ok(offered) => {
+                    session_host::note_new_session(&asked, &signed_in, &offered.config_options);
+                    known_models(&asked, &signed_in)
+                }
+                Err(error) => {
+                    tracing::info!(target: "codeg_lib::acp::account_moves",
+                        instance = %asked, %error,
+                        "the source didn't say which models it offers");
+                    None
+                }
+            }
         });
-        match tokio::time::timeout(MODELS_WAIT, probe).await {
-            Ok(Ok(Ok(offered))) => {
-                session_host::note_new_session(instance, &binding, &offered.config_options);
-                known_models(instance, &binding).unwrap_or_default()
+        // Whoever asked went on without it: a card that lists what a stopped
+        // conversation can go on with is read again. Only once it is known, or
+        // that would ask again, and so on.
+        let (emitter, kind) = (self.emitter.clone(), instance.kind());
+        let late = move |models: Option<Vec<ConfigChoice>>| {
+            if models.is_some() {
+                crate::sources::announce(&emitter, kind);
             }
-            Ok(Ok(Err(error))) => {
-                tracing::info!(target: "codeg_lib::acp::account_moves", %instance, %error,
-                    "the source didn't say which models it offers");
-                Vec::new()
-            }
-            Ok(Err(_)) | Err(_) => Vec::new(),
-        }
+        };
+        let said = within(MODELS_WAIT, asking, late).await.flatten();
+        // Another one that asked may have heard meanwhile.
+        said.or_else(|| known_models(instance, &binding)).unwrap_or_default()
     }
 }
 
@@ -310,6 +346,7 @@ pub fn install(
         db: AppDatabase { conn: db.clone() },
         data_dir: data_dir.clone(),
         manager: manager.clone_ref(),
+        emitter: emitter.clone(),
     });
     AccountMoves::new(manager, db, data_dir, emitter, accounts);
 }
@@ -454,7 +491,7 @@ impl AccountMoves {
             )
             .await;
             host.finish_move();
-            let _ = self.manager.disconnect(&live.id).await;
+            let _ = self.manager.let_go(&live.id).await;
         }
     }
 
@@ -798,7 +835,7 @@ impl AccountMoves {
                     connection_id = %live.id, %error,
                     "the chat's session couldn't be opened again");
                 host.finish_move();
-                let _ = self.manager.disconnect(&live.id).await;
+                let _ = self.manager.let_go(&live.id).await;
                 return Err(error);
             }
         }
@@ -839,7 +876,7 @@ impl AccountMoves {
             conversation_id: Some(conversation_id),
             folder_id: Some(row.folder_id),
             moved_here: true,
-            ..SpawnSeed::default()
+            ..self.accounts.seed(target)
         };
         let spawned = self
             .manager
@@ -863,7 +900,7 @@ impl AccountMoves {
             wait_until_open(&host).await.then_some(host)
         };
         let Some(host) = ready.await else {
-            let _ = self.manager.disconnect(&id).await;
+            let _ = self.manager.let_go(&id).await;
             return Err(failed("the new session couldn't be opened"));
         };
         self.manager
@@ -881,7 +918,7 @@ impl AccountMoves {
             Err(error) => Err(failed(error)),
         };
         if let Err(error) = released {
-            let _ = self.manager.disconnect(&id).await;
+            let _ = self.manager.let_go(&id).await;
             return Err(error);
         }
         Ok(host)
@@ -1006,6 +1043,27 @@ pub(crate) fn tell_stays(host: &SessionHost, to: &AgentInstanceId, error: String
                 ("to".to_owned(), to.to_string()),
                 ("error".to_owned(), error),
             ]),
+        },
+    };
+    host.publish(AgentEvent::ItemUpsert { item });
+}
+
+/// Say that the conversation goes on with `to` knowing only the latest, though all
+/// of it was to go along.
+pub(crate) fn tell_not_whole(host: &SessionHost, to: &AgentInstanceId) {
+    let item = Item {
+        id: ItemId::new(format!("codeg:move:{}", uuid::Uuid::new_v4())),
+        turn_id: None,
+        parent_id: None,
+        status: ItemStatus::Completed,
+        at: Some(Utc::now()),
+        body: ItemBody::Notice {
+            severity: NoticeSeverity::Warning,
+            text: "The whole conversation couldn't be kept: only its latest part went along"
+                .to_owned(),
+            detail: None,
+            code: Some(NoticeCode::NotKeptWhole),
+            params: BTreeMap::from([("to".to_owned(), to.to_string())]),
         },
     };
     host.publish(AgentEvent::ItemUpsert { item });
@@ -1193,7 +1251,7 @@ impl MoveRuntime for AccountMoves {
         let Some(host) = session_host::of(&live.id) else {
             // Closing already: its process writes the conversation until it is
             // gone.
-            let _ = self.manager.disconnect(&live.id).await;
+            let _ = self.manager.let_go(&live.id).await;
             let gone = async {
                 while live.child_pid.load(Ordering::SeqCst) != 0 {
                     tokio::time::sleep(POLL).await;
@@ -1250,7 +1308,9 @@ impl MoveRuntime for AccountMoves {
             (
                 None,
                 None,
-                ResumePlan::NewSession { owner, .. } | ResumePlan::Returned { owner, .. },
+                ResumePlan::NewSession { owner, .. }
+                | ResumePlan::Returned { owner, .. }
+                | ResumePlan::Copied { owner, .. },
             ) => {
                 let owner = owner.as_deref();
                 self.open_for_fresh(conversation_id, target, owner).await?
@@ -1271,9 +1331,13 @@ impl MoveRuntime for AccountMoves {
                     .await
                     .map_err(failed)?
             }
+            ResumePlan::Copied { .. } => true,
             _ => host.leaves_for(target, route.as_ref()),
         };
-        let goes_on = matches!(plan, ResumePlan::Existing { .. });
+        let goes_on = matches!(
+            plan,
+            ResumePlan::Existing { .. } | ResumePlan::Copied { .. }
+        );
         let (session, segment, boundary) = match plan {
             ResumePlan::Existing { session_id, store } => {
                 let segment = match host.previous_session() {
@@ -1281,6 +1345,22 @@ impl MoveRuntime for AccountMoves {
                     None => host.segment(),
                 };
                 let session = SessionTarget::Resume { session_id, store };
+                (session, segment, None)
+            }
+            ResumePlan::Copied {
+                session_id,
+                store,
+                ancestors,
+                ..
+            } => {
+                // The connection may have been opened for this just now.
+                let conn = Some(&self.db.conn);
+                let segment = hosted::current_segment(conn, Some(conversation_id), target).await;
+                let session = SessionTarget::Copied {
+                    session_id,
+                    store,
+                    ancestors,
+                };
                 (session, segment, None)
             }
             ResumePlan::Returned {
@@ -1305,7 +1385,8 @@ impl MoveRuntime for AccountMoves {
             }
         };
         let resumed = match &session {
-            SessionTarget::Resume { session_id, .. } => Some(session_id.as_str()),
+            SessionTarget::Resume { session_id, .. }
+            | SessionTarget::Copied { session_id, .. } => Some(session_id.as_str()),
             _ => None,
         };
         let launch = self
@@ -1579,11 +1660,7 @@ async fn acp_state(live: &LiveConnection) -> LiveState {
         connected: true,
         latest_turn: running_turn.clone(),
         running_turn,
-        turn_requests: u32::from(
-            state.pending_permission.is_some()
-                || state.pending_question.is_some()
-                || state.pending_plan_approval.is_some(),
-        ),
+        turn_requests: u32::from(state.waits_on_answer()),
         ..LiveState::default()
     }
 }

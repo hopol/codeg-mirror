@@ -860,14 +860,12 @@
     "nativeJsonConfig": "Configuración JSON nativa",
     "multiAgent": {
       "title": "Colaboración multiagente",
-      "description": "Permite que los agentes activos deleguen subtareas a otros agentes.",
+      "description": "Permite que los agentes inicien otros agentes y les pasen parte del trabajo. El informe de cada uno vuelve solo al terminar.",
       "enable": "Activar delegación",
-      "enableHint": "Cuando está desactivado, la herramienta delegate_to_agent se oculta del catálogo de herramientas MCP del agente.",
+      "enableHint": "Si está desactivado, los agentes no reciben las herramientas para iniciar otros agentes y escribirles.",
       "withheldByHostTools": "{agents} no recibirán las herramientas de delegación: tienen activado «Deja que el agente gestione archivos y comandos».",
       "depthLimit": "Profundidad máxima de delegación",
-      "depthHint": "Rango: {min}–{max}. Limita la profundidad de una cadena de delegación.",
-      "completedCacheLabel": "Caché de resultados completados (MB)",
-      "completedCacheHint": "Caché en memoria de resultados completados de subagentes; se libera al terminar la sesión. Al superar el presupuesto se descartan primero los más antiguos (aún visibles en la sesión del subagente); 0 = sin límite.",
+      "depthHint": "Rango: {min}–{max}. Con 1, un agente iniciado por otro no puede iniciar más.",
       "save": "Guardar",
       "saving": "Guardando…",
       "saved": "Configuración de delegación guardada",
@@ -875,7 +873,7 @@
       "loadFailed": "Error al cargar la configuración de delegación: {detail}",
       "tabGeneral": "General",
       "tabAgentDefaults": "Valores por defecto del agente",
-      "agentDefaultsDescription": "Anulaciones para los subagentes que inicia la delegación. Las opciones provienen de un sondeo en vivo del agente.",
+      "agentDefaultsDescription": "Con qué se ejecuta un agente cuando lo inicia otro. Las opciones se leen en vivo del agente.",
       "agentDefaultsAgentHint": "Las opciones que dejes en Predeterminado conservan el valor del propio agente.",
       "agentDefaultsDelegationOff": "La colaboración multiagente está desactivada. Actívala para editar estos valores.",
       "probing": "Cargando las opciones disponibles del agente…",
@@ -974,7 +972,9 @@
       },
       "assistantsMoved": "Asistentes: en el grupo «Asistentes» de la barra lateral",
       "assistantsMovedHint": "Los asistentes que @mencionas tienen cada uno su propio agente e instrucciones permanentes.",
-      "assistantsMovedOpen": "Abrir"
+      "assistantsMovedOpen": "Abrir",
+      "parallelLimit": "Subagentes en ejecución a la vez",
+      "parallelHint": "Por cada conversación principal, {min}–{max}. En el límite, hay que esperar a que uno termine para iniciar otro o reanudar uno ya terminado."
     },
     "actions": {
       "dragSort": "Arrastrar para reordenar",
@@ -2327,7 +2327,8 @@
         "toolError": "Error",
         "turnFailed": "Turno fallido"
       },
-      "moreActions": "Más acciones"
+      "moreActions": "Más acciones",
+      "worktreeKept": "{count, plural, one {Se conservó un worktree porque tiene cambios} other {Se conservaron # worktrees porque tienen cambios}}"
     },
     "sessionDetails": {
       "menuLabel": "Detalles de la sesión",
@@ -2540,7 +2541,7 @@
         "binary": "Complemento",
         "binaryMissing": "No encontrado",
         "sessions": "Sesiones",
-        "activeDelegations": "Delegaciones",
+        "activeDelegations": "Subagentes",
         "depthLimit": "Profundidad",
         "start": "Iniciar servicio",
         "starting": "Iniciando…",
@@ -3626,6 +3627,10 @@
         "mentionLoading": "Buscando…",
         "mentionListLabel": "Menciones",
         "mentionMore": "Más resultados: sigue escribiendo para filtrar",
+        "mentionOptions": "Ajustes de {agent}",
+        "mentionOptionDefault": "Predeterminado",
+        "mentionModeFollows": "Igual que esta conversación",
+        "mentionOptionsReset": "Restaurar valores predeterminados",
         "mentionCount": "{count, plural, one {# resultado} other {# resultados}}",
         "mentionGroupFile": "Archivos",
         "mentionGroupAgent": "Agentes",
@@ -3751,7 +3756,9 @@
       "subAgentOverlay": {
         "title": "Subagentes",
         "collapsedSummary": "Subagentes {count}",
-        "collapseAria": "Contraer subagentes"
+        "collapseAria": "Contraer subagentes",
+        "stop": "Detener {name}",
+        "stopFailed": "No se pudo detener el subagente"
       },
       "agentPlanOverlay": {
         "title": "Plan del agente",
@@ -3928,7 +3935,6 @@
           "starting": "iniciando",
           "running": "en curso",
           "checked": "consultado",
-          "waiting": "esperando aprobación",
           "ok": "completado",
           "err": {
             "default": "fallido",
@@ -3951,8 +3957,7 @@
             "assistants_unsupported": "requiere reinicio",
             "assistant_support_unknown": "sin respuesta"
           },
-          "paused": "límite de uso, continúa: {time}",
-          "replied": "respondió, el comando sigue en curso"
+          "paused": "límite de uso, continúa: {time}"
         },
         "unknownAssistant": "Asistente n.º {id}",
         "deletedAssistant": "(eliminada)"
@@ -4195,7 +4200,13 @@
           "rejected": "rechazado",
           "viaChatChannel": "desde un canal de chat",
           "byPolicy": "por la política de permisos de la ejecución",
-          "byAssistant": "respondido por un asistente por ti"
+          "byAssistant": "respondido por un asistente por ti",
+          "byExtension": "respondido por una extensión",
+          "autoApproved": "aprobado automáticamente",
+          "autoRejected": "rechazado por la revisión automática",
+          "unattended": "nadie respondió, rechazado",
+          "afterWaiting": "rechazado automáticamente tras 10 minutos",
+          "likeParent": "aprobado automáticamente, como en la sesión que lo inició"
         }
       },
       "messageNav": {
@@ -4284,6 +4295,7 @@
         "title": "Pregunta",
         "answeredLabel": "Pregunta y respuesta:",
         "awaiting": "Esperando tu respuesta…",
+        "notYet": "Aún sin respuesta en ese momento; la respuesta llega por separado",
         "declined": "No se eligió ninguna respuesta: el agente usó su propio criterio.",
         "noSelection": "Sin selección"
       },
@@ -4363,9 +4375,8 @@
         "stopAll": "Detener todo",
         "count": "{count} en curso",
         "awaiting": "Un subagente espera tu respuesta",
-        "groupDelegations": "Delegaciones",
         "background": "En segundo plano",
-        "delegatedFallback": "Subagente delegado"
+        "groupAgents": "Subconversaciones"
       },
       "remoteControl": {
         "title": "Control remoto activado",
@@ -4394,6 +4405,41 @@
         "textTasks": "{count, plural, one {Una tarea en segundo plano seguía} other {# tareas en segundo plano seguían}} en marcha cuando Codeg se cerró.",
         "messageTasks": "Codeg se reinició y estas tareas que habías dejado en segundo plano terminaron con él:\n{tasks}\n\nComprueba qué han hecho ya, vuelve a iniciar lo que siga haciendo falta y continúa con lo que dependía de ellas.",
         "lostTasks": "Con él terminaron también estas tareas en segundo plano:\n{tasks}"
+      },
+      "collab": {
+        "status": {
+          "running": "en curso",
+          "waiting_for_user": "te espera",
+          "waiting_for_limit": "espera al límite de uso",
+          "waiting_for_agents": "espera a otros agentes",
+          "completed": "completado",
+          "failed": "fallido",
+          "stopped": "detenido",
+          "idle": "inactivo"
+        },
+        "message": {
+          "delivered": "entregado",
+          "on_its_way": "en camino",
+          "not_delivered": "no entregado",
+          "unknown": "quizá no llegó"
+        },
+        "from": {
+          "report": "Informe de <agent>{name}</agent>",
+          "message": "Mensaje de <agent>{name}</agent>",
+          "notice": "Sobre <agent>{name}</agent>",
+          "answer": "Tu respuesta",
+          "task": "Tarea encargada"
+        },
+        "parent": "Conversación principal",
+        "toldTo": "Mensaje a",
+        "stopped": "Detuvo {name}",
+        "wasIdle": "ya estaba inactivo",
+        "listed": "Consultó sus agentes",
+        "agentCount": "{count, plural, one {# agente} other {# agentes}}",
+        "denied": "Rechazado: nadie lo aprobó a tiempo",
+        "again": "Puede que ya lo haya recibido antes.",
+        "userSpoke": "Le escribiste mientras trabajaba.",
+        "refused": "Rechazado, nadie lo aprobó a tiempo: {what}"
       }
     },
     "diffPreview": {
@@ -6147,8 +6193,8 @@
   "AgentTools": {
     "delegation": {
       "label": "Delegación",
-      "short": "Pasa una tarea a otro agente.",
-      "hint": "Permite que un agente pase una subtarea autónoma a otro agente, que la ejecuta en su propia sesión y devuelve el resultado. El resto —cuánto pueden anidarse las delegaciones, qué agente las ejecuta— está en la sección de arriba."
+      "short": "Inicia otros agentes y les escribe.",
+      "hint": "Permite que un agente inicie otro para una parte del trabajo, le escriba mientras trabaja o después, y lo detenga. Cada uno trabaja en su propia conversación y su informe vuelve solo. Cuánto pueden anidarse, cuántos trabajan a la vez y con qué ajustes está en la sección de arriba."
     },
     "feedback": {
       "label": "Comentarios en vivo (Redirección)",
@@ -15063,7 +15109,8 @@
       "deleteFailed": "No se pudo eliminar la conversación",
       "notFound": "Esta conversación ya no existe",
       "folderNotFound": "Esa carpeta no está en el espacio de trabajo",
-      "terminal": "Terminal"
+      "terminal": "Terminal",
+      "subAgents": "Subconversaciones ({count})"
     },
     "files": {
       "title": "Archivos y cambios",
@@ -15273,38 +15320,34 @@
     "waiting": "Esperando a que inicies sesión…",
     "verifying": "Comprobando tu sesión…",
     "browser": {
-      "title": "Continúa en el navegador",
-      "body": "Codeg abrió tu navegador. Termina de iniciar sesión allí; esta ventana se actualiza sola.",
-      "fallback": "¿No se abrió el navegador? Usa este enlace:",
-      "bodyWeb": "La página de inicio de sesión se abre en una pestaña nueva. Cuando termines allí, esta ventana se actualiza sola.",
-      "open": "Abrir la página de inicio de sesión"
+      "body": "Termina de iniciar sesión en el navegador.",
+      "elsewhere": "Este inicio de sesión está abierto en el navegador del equipo donde se ejecuta Codeg. Termínalo allí o usa un código.",
+      "reopen": "Volver a abrir la página"
     },
     "deviceCode": {
-      "title": "Introduce este código",
-      "body": "Abre la página de abajo en cualquier dispositivo, inicia sesión e introduce este código cuando te lo pida.",
-      "copy": "Copiar código",
+      "body": "Abre la página en cualquier dispositivo, inicia sesión e introduce este código.",
       "copied": "Código copiado",
-      "codexHint": "La primera vez, activa el inicio de sesión con código de dispositivo en los ajustes de seguridad de ChatGPT."
+      "codexHint": "La primera vez, activa el inicio de sesión con código de dispositivo en los ajustes de seguridad de ChatGPT.",
+      "copyAndOpen": "Copiar el código y abrir la página"
     },
     "pasteCode": {
-      "title": "Pega el código",
-      "body": "Abre la página de abajo en cualquier dispositivo e inicia sesión; luego pega aquí el código que muestre.",
+      "body": "Inicia sesión en esa página desde cualquier dispositivo y pega aquí el código o la dirección final.",
       "label": "Código de inicio de sesión",
       "placeholder": "Pega el código",
-      "submit": "Continuar"
+      "submit": "Continuar",
+      "paste": "Pegar"
     },
     "terminal": {
-      "title": "Inicia sesión en la terminal",
-      "body": "Sigue los pasos en la terminal de abajo. Codeg comprueba tu sesión cuando terminan.",
-      "done": "He terminado",
-      "checking": "Comprobando tu sesión…",
-      "notYet": "Codeg aún no detecta una sesión iniciada. Completa los pasos en la terminal y vuelve a intentarlo.",
-      "cantTell": "Codeg no puede comprobar la sesión de este agente. Si completaste los pasos, puedes cerrar esta ventana.",
-      "checkFailed": "No se pudo comprobar la sesión: {error}"
+      "body": "Sigue los pasos del terminal de abajo.",
+      "done": "Ya he iniciado sesión",
+      "starting": "Iniciando el comando de inicio de sesión…",
+      "show": "Ver el terminal"
     },
     "ownCommand": {
       "title": "Inicia sesión con el comando propio de {agent}",
-      "body": "Codeg no puede iniciar sesión en {agent} por ti. Hazlo en una terminal del ordenador donde se ejecuta Codeg. Si {agent} admite una clave de API, también puedes añadirla en Ajustes → Agentes → {agent} → Avanzado → Variables de entorno."
+      "body": "Codeg no puede iniciar sesión en {agent} por ti. Hazlo en una terminal del ordenador donde se ejecuta Codeg. Si {agent} admite una clave de API, también puedes añadirla en Ajustes → Agentes → {agent} → Avanzado → Variables de entorno.",
+      "notYet": "Todavía figura sin sesión. Termina de iniciar sesión e inténtalo de nuevo.",
+      "checkFailed": "No se pudo comprobar el inicio de sesión: {error}"
     },
     "unknown": {
       "title": "Este inicio de sesión no se puede mostrar aquí",
@@ -15313,16 +15356,22 @@
     "useTerminal": "Usar una terminal",
     "succeeded": {
       "title": "Sesión iniciada",
-      "body": "Ya has iniciado sesión en {agent}. Puedes cerrar esta ventana."
+      "body": "Ya has iniciado sesión en {agent}. Puedes cerrar esta ventana.",
+      "as": "Sesión iniciada como {account}",
+      "changed": "Antes era {before} y ahora es {now}."
     },
     "failed": {
       "title": "El inicio de sesión no se completó",
       "noDetail": "El agente no indicó el motivo. Inténtalo de nuevo.",
-      "still_signed_out": "{agent} sigue sin tener la sesión iniciada. Inténtalo de nuevo.",
-      "command_failed": "El comando de inicio de sesión terminó con un error. Inténtalo de nuevo.",
+      "still_signed_out": "{agent} sigue sin sesión: quizá no se eligió ninguna cuenta o se salió a medias.",
+      "command_failed": "El comando de inicio de sesión terminó con un error. El mensaje está en el terminal de abajo.",
       "no_sign_in": "Codeg no puede iniciar sesión en {agent}. Hazlo con sus propias herramientas.",
       "needs_local_browser": "Este inicio de sesión necesita un navegador en el equipo donde se ejecuta Codeg. Inicia sesión en {agent} allí.",
-      "not_installed": "Codeg no encontró ninguna versión de {agent} que pueda ejecutar. Instálalo o actualízalo en los ajustes de agentes e inténtalo de nuevo."
+      "not_installed": "Codeg no encontró ninguna versión de {agent} que pueda ejecutar. Instálalo o actualízalo en los ajustes de agentes e inténtalo de nuevo.",
+      "cannotTellTitle": "¿Has iniciado sesión?",
+      "cannot_tell": "{agent} terminó sin indicar si iniciaste sesión. Si lo hiciste, indícalo aquí.",
+      "timed_out": "No se completó en 15 minutos, así que se dio por terminado.",
+      "own_folder_only": "Esta cuenta solo puede iniciar sesión en la carpeta propia de {agent} (~/.gemini), no en una carpeta aparte."
     },
     "cancelled": {
       "title": "Inicio de sesión cancelado",
@@ -15330,12 +15379,28 @@
     },
     "done": "Listo",
     "close": "Cerrar",
-    "cancel": "Cancelar",
+    "cancel": "Cancelar inicio de sesión",
     "tryAgain": "Reintentar",
     "useCode": "Usar un código",
     "errors": {
       "codeRefused": "No se aceptó el código: {reason}",
       "notRunning": "Este inicio de sesión ya no está en curso. Empiézalo de nuevo."
+    },
+    "openPage": "Abrir la página de inicio de sesión",
+    "openPageBody": "Abre esta página en cualquier dispositivo y termina allí de iniciar sesión.",
+    "copyLink": "Copiar enlace",
+    "linkCopied": "Enlace copiado",
+    "goesOn": "Puedes cerrar esta ventana: el inicio de sesión continúa y te avisaremos cuando termine.",
+    "otherWays": "¿No puedes iniciar sesión?",
+    "turnOn": "Activar y continuar",
+    "install": "Instalar o actualizar",
+    "signInAgain": "Iniciar sesión de nuevo",
+    "waitingFor": "Esperando a que termine el inicio de sesión de «{name}»…",
+    "cancelOther": "Cancelar ese",
+    "notice": {
+      "done": "Se inició sesión en «{name}»",
+      "question": "¿Se puede usar automáticamente cuando el otro no esté disponible?",
+      "yes": "Sí"
     }
   },
   "WorkspaceTrust": {
@@ -15574,6 +15639,7 @@
       "shared_folder_repaired": "Carpeta compartida reparada: {moved}",
       "request_declined": "{agent} pidió algo que esta versión de Codeg no admite ({name}), así que se rechazó. Actualizar Codeg puede ayudar.",
       "not_switched": "No se pudo cambiar a {name}, así que la conversación sigue en la conexión anterior: {error}",
+      "not_kept_whole": "No se pudo conservar toda la conversación: {name} continúa solo con lo más reciente.",
       "history_unreadable": "Parte de esta conversación ya no se puede leer en los archivos del agente."
     },
     "segmentBoundary": {
@@ -15581,7 +15647,7 @@
       "switched": "{why}; se cambió a <to>{name}</to>",
       "wentBack": "<to>{name}</to> vuelve a estar disponible; se volvió a usar",
       "sourceChanged": "<to>{name}</to> usa ahora otra cuenta u otro proveedor",
-      "historyRefused": "<to>{name}</to> no pudo leer la sesión anterior",
+      "historyRefused": "<to>{name}</to> no pudo leer la sesión anterior y sigue en una nueva",
       "billing": " ({billing})",
       "out": {
         "five_hour": "{name} agotó su límite de 5 horas",
@@ -15843,7 +15909,7 @@
       "used_up_until": "Agotada, se restablece a las {time}",
       "needs_repair": "Hay que reparar su carpeta compartida",
       "checking": "Comprobando…",
-      "unknown": "No se pudo confirmar el inicio de sesión",
+      "unknown": "El inicio de sesión se comprueba al usarlo",
       "no_address": "El proveedor no tiene ninguna dirección que este agente pueda usar",
       "key_refused": "Clave no aceptada",
       "no_balance": "Sin saldo",
@@ -15883,7 +15949,8 @@
       "inTerminal": "Compartida con el terminal",
       "autoUse": "Usar automáticamente",
       "autoUseHint": "Si está desactivado, solo se usa cuando la eliges",
-      "autoUseOne": "Usar {name} automáticamente"
+      "autoUseOne": "Usar {name} automáticamente",
+      "defaultFolder": "predeterminada"
     },
     "actions": {
       "repair": "Reparar",
@@ -15999,16 +16066,24 @@
       "add": "Añadir"
     },
     "login": {
-      "inBrowser": "Terminas de iniciar sesión en el navegador. En un móvil u otro equipo recibes un enlace y un código.",
-      "inTerminal": "Aquí se abre un terminal con el inicio de sesión ya en marcha.",
-      "nothingLeft": "Si lo cierras antes de terminar, no queda nada.",
-      "advanced": "Opciones avanzadas",
-      "history": "Historial de conversaciones",
-      "historyOwn": "Propio",
-      "historyShared": "Compartido con {name}",
-      "folder": "Carpeta",
-      "folderPlaceholder": "Déjalo vacío para una carpeta nueva",
-      "signIn": "Iniciar sesión"
+      "folder": "Carpeta de configuración",
+      "folderPlaceholder": "Ruta completa de la carpeta",
+      "signIn": "Iniciar sesión",
+      "starting": "Iniciando el inicio de sesión…",
+      "change": "Cambiar",
+      "placeDefault": "La carpeta predeterminada",
+      "placeDefaultHint": "El terminal también iniciará sesión con esta cuenta",
+      "placeMade": "Una carpeta nueva",
+      "placeMadeHint": "Con su propia configuración e historial",
+      "placeChosen": "Otra carpeta…",
+      "placeShared": "Con el historial de «{name}»",
+      "placeSharedHint": "Las conversaciones continúan sin cortes entre ambos",
+      "takenBy": "La carpeta predeterminada ya tiene {account}",
+      "takenByLogin": "La carpeta predeterminada ya tiene una sesión",
+      "takenBySomething": "Puede que la carpeta predeterminada ya tenga una sesión o una clave",
+      "takenBySignIn": "Ya hay un inicio de sesión en curso en la carpeta predeterminada",
+      "otherProvider": "La carpeta predeterminada está configurada con otro proveedor",
+      "endsOther": "Esto termina el inicio de sesión de «{name}» que está en curso en el navegador."
     },
     "provider": {
       "loading": "Cargando tus proveedores de modelos…",
@@ -16032,11 +16107,6 @@
       "cancel": "Cancelar",
       "ready": "Conectado. Ya puedes empezar.",
       "added": "Se ha añadido «{name}»",
-      "checking": "Comprobando el inicio de sesión…",
-      "unsureTitle": "¿Se completó el inicio de sesión?",
-      "unsureHint": "No se pudo confirmar. Si iniciaste sesión, consérvala.",
-      "unsureDrop": "No añadirla",
-      "unsureKeep": "Conservarla",
       "sameTitle": "«{name}» es la misma cuenta",
       "sameHint": "Ya está en la lista. Añadirla dos veces solo tiene sentido si la cuenta tiene más de un plan.",
       "sameKeep": "Añadirla de todos modos",
@@ -16051,7 +16121,8 @@
       "setToSwitch": "Configurado: cambia sola, en orden, cuando una deja de poder usarse",
       "questionFor": "¿Se puede usar automáticamente cuando la otra no esté disponible? Ahora es la segunda conexión de:",
       "questionForHint": "Vale también para conversaciones nuevas y trabajo en segundo plano. Puedes cambiarlo luego en la página de cada agente.",
-      "questionPaid": "Se paga por uso: lo que se ejecute con ella se cobra."
+      "questionPaid": "Se paga por uso: lo que se ejecute con ella se cobra.",
+      "signedIn": "Sesión iniciada: {name}"
     },
     "remove": {
       "title": "¿Quitar «{name}»?",
@@ -16084,7 +16155,7 @@
       "signedIn": "Sesión iniciada",
       "signedInAs": "Sesión iniciada como {account}",
       "signedOut": "Sin sesión, o la sesión caducó",
-      "signInUnknown": "No se pudo confirmar si hay sesión iniciada. Puedes probar tal cual.",
+      "signInUnknown": "El primer mensaje confirmará si hay sesión",
       "signInChecking": "Comprobando…",
       "signInAgain": "Volver a iniciar sesión",
       "recheck": "Volver a comprobar",
@@ -16104,7 +16175,7 @@
       "otherWays": "Otras formas",
       "otherWaysHint": "Se escribe en los archivos de configuración de {agent}",
       "advanced": "Avanzado",
-      "folder": "Carpeta",
+      "folder": "Carpeta de configuración",
       "id": "ID",
       "env": "Variables de entorno",
       "envHint": "Un NAME=value por línea; se suman a las del agente.",
@@ -16116,7 +16187,11 @@
       "turnOff": "Desactivar",
       "turnOn": "Activar",
       "remove": "Quitar",
-      "useInTerminal": "Usar también en el terminal"
+      "useInTerminal": "Usar también en el terminal",
+      "signInNotTold": "{agent} no indica si hay sesión. Te avisaremos cuando haga falta iniciarla.",
+      "folderDefault": "La carpeta predeterminada, que también usa el terminal",
+      "folderCopy": "Copiar ruta",
+      "folderCopied": "Ruta copiada"
     },
     "models": {
       "title": "Modelos",
@@ -16133,7 +16208,8 @@
       "signOutFailed": "No se pudo cerrar la sesión",
       "repairFailed": "No se pudo reparar la carpeta compartida",
       "repaired": "Carpeta compartida reparada. Lo que estorbaba se conservó, renombrado con .codeg-conflict.",
-      "savedAsProvider": "Guardado en «Proveedores de Modelos»; otros agentes también pueden usarlo. Esta conexión no cambia."
+      "savedAsProvider": "Guardado en «Proveedores de Modelos»; otros agentes también pueden usarlo. Esta conexión no cambia.",
+      "cancelSignInFailed": "No se pudo cancelar el inicio de sesión"
     },
     "terminal": {
       "title": "¿Usar «{name}» también en el terminal?",
@@ -16155,15 +16231,34 @@
     },
     "errors": {
       "loginShared": "Otra conexión también usa este inicio de sesión, así que no se puede cerrar aquí.",
-      "noOwnLogin": "Esta conexión no tiene un inicio de sesión propio que cerrar."
+      "noOwnLogin": "Esta conexión no tiene un inicio de sesión propio que cerrar.",
+      "defaultTaken": "La carpeta predeterminada ya tiene una sesión o una clave. Elige otra carpeta.",
+      "folderInUse": "«{owner}» ya usa esta carpeta. Elige otra."
+    },
+    "signingIn": {
+      "name": "Cuenta nueva",
+      "goesOn": "Iniciando sesión…",
+      "failed": "El inicio de sesión no se completó",
+      "cancel": "Cancelar",
+      "drop": "No añadir",
+      "goOn": "Continuar",
+      "again": "Reintentar"
     }
   },
   "SourceMenu": {
     "left": "Queda {percent}%",
     "carried": {
       "native": "Continúa la misma sesión",
+      "copied": "Copia la sesión y la continúa",
       "recent": "Lleva solo lo más reciente",
       "since_then": "Continúa su sesión anterior, con lo ocurrido desde entonces"
+    },
+    "recent": {
+      "provider_mismatch": "No puede abrir la sesión con otro proveedor: lleva solo lo más reciente",
+      "refused": "No pudo leer la sesión: lleva solo lo más reciente",
+      "other_folder": "Guarda sus sesiones en otra carpeta: lleva solo lo más reciente",
+      "session_taken": "Otra conversación está usando la sesión: lleva solo lo más reciente",
+      "history_unreadable": "La sesión ya no se puede abrir: lleva solo lo más reciente"
     },
     "switchModel": "con {model}",
     "askModel": "eliges un modelo",
@@ -16171,6 +16266,11 @@
     "keep": "En uso. Haz clic para seguir con ella.",
     "stays": "No cambiar esta conversación automáticamente",
     "staysFailed": "No se pudo cambiar",
+    "keepAll": {
+      "label": "Conservar toda la conversación",
+      "hint": "Copia la sesión a la carpeta de la otra conexión. Esta vuelve a leerla entera, lo que gasta algo más de su límite.",
+      "hintTokens": "Copia la sesión a la carpeta de la otra conexión. Esta vuelve a leer unos {tokens} tokens, lo que gasta algo más de su límite."
+    },
     "manage": "Gestionar conexiones…",
     "unread": "No se pudo comprobar cómo continuaría: {error}",
     "out": {
@@ -16312,7 +16412,8 @@
       "detail": "Con {agent}, la conversación sigue allí y el mensaje no se vuelve a enviar. Al volver a {before}, el mensaje vuelve al cuadro de mensaje.",
       "stay": "Seguir usando {agent}",
       "back": "Volver a {agent}"
-    }
+    },
+    "goOn": "Continuar"
   },
   "SourceNeeded": {
     "none": "{agent} aún no tiene ninguna conexión",

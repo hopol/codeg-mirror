@@ -1666,9 +1666,9 @@ impl Inner {
             N::Warning(warning) if root => {
                 self.notice(thread, NoticeSeverity::Warning, warning.message, None)
             }
-            N::Unknown { method, params } if root && method == commands::REVIEW_COMPLETED => {
-                if let Some((severity, text, detail)) = commands::review_notice(&params) {
-                    self.notice(thread, severity, text, detail);
+            N::Unknown { method, params } if method == commands::REVIEW_COMPLETED => {
+                if let Some(review) = commands::review(&params) {
+                    self.reviewed(thread, root, review);
                 }
             }
             // Nothing to show: a sub-agent's, or one that changes nothing here.
@@ -1744,6 +1744,30 @@ impl Inner {
             }
             inner.flush();
         });
+    }
+
+    /// Codex's reviewer decided about an action in the user's place: the call
+    /// it was about carries that, as it does the user's own answer. Only a
+    /// refusal no call can carry (network access, more permissions, input to a
+    /// running command) is told in words: nothing else would say why the agent
+    /// was held back.
+    fn reviewed(&self, thread: &str, root: bool, review: commands::Review) {
+        if let Some((native, call)) = &review.call {
+            let mut state = self.state();
+            if state.closed {
+                return;
+            }
+            let event = state
+                .items
+                .reviewed(thread, native, call, review.approved, review.why);
+            state.emit_all(event.into_iter().collect());
+        } else if root && !review.approved {
+            let text = match review.action {
+                Some(action) => format!("Codex's auto-review declined: {action}"),
+                None => "Codex's auto-review declined an action".to_owned(),
+            };
+            self.notice(thread, NoticeSeverity::Warning, text, review.why);
+        }
     }
 
     fn notice(&self, thread: &str, severity: NoticeSeverity, text: String, detail: Option<String>) {
@@ -2935,6 +2959,14 @@ impl Inner {
                 return Err(error);
             }
         };
+        if resumed.thread.id != session_id {
+            // What is sent would go to a thread nobody asked for.
+            self.unsubscribe(&resumed.thread.id).await;
+            self.abandon_resume();
+            let message = format!("Codex opened {} for {session_id}", resumed.thread.id);
+            let failure = Failure::new(FailureClass::Request, message);
+            return Err(DriverError::failed(failure));
+        }
         self.check_provider(resumed.model_provider.as_deref())?;
         let thread = ThreadInfo {
             id: session_id.clone(),
@@ -3341,6 +3373,65 @@ impl AgentDriver for CodexDriver {
         self.inner.open_existing(fence, resume, false).await
     }
 
+    /// Codex lists the turns a fork inherits only once it has opened the thread
+    /// they are in (`fork-chain-b`). By its id, so that one it knows already stays
+    /// where it is, whatever went on there since.
+    async fn learn_sessions(
+        &self,
+        fence: Fence,
+        ancestors: &[String],
+        open: &OpenSession,
+    ) -> Result<(), DriverError> {
+        let inner = &self.inner;
+        inner.check(fence)?;
+        if ancestors.is_empty() {
+            return Ok(());
+        }
+        inner.read_config_in(&open.cwd).await?;
+        // Nothing runs in them: they start none of the user's servers.
+        let trust = trust::thread_trust_config(&TrustDecision::Unattended, &open.cwd);
+        let base = &inner.split.config;
+        let mut config = session::thread_config(base, &inner.connection_env, &[], trust);
+        {
+            let state = inner.state();
+            let user = state.sources.config.as_ref().map(|read| &read.config);
+            session::without_mcp_servers(&mut config, user);
+        }
+        for thread in ancestors {
+            // One that is open here Codex knows.
+            let Ok(frames) = inner.subscribe(thread) else {
+                continue;
+            };
+            let params = ThreadResumeParams {
+                thread_id: thread.clone(),
+                config: Some(config.clone()),
+                exclude_turns: Some(true),
+                ..ThreadResumeParams::default()
+            };
+            let opened = inner
+                .guarded(inner.transport.call::<ThreadResume>(&params))
+                .await;
+            let known = match opened {
+                None => Err(DriverError::Closed),
+                Some(Ok(_)) => {
+                    inner.unsubscribe(thread).await;
+                    Ok(())
+                }
+                // It knows these, too: one the user put away stays away, and one
+                // that a terminal has open is left to it.
+                Some(Err(error))
+                    if session::is_archived(&error) || session::is_open_elsewhere(&error) =>
+                {
+                    Ok(())
+                }
+                Some(Err(error)) => Err(DriverError::failed(limits::request_failure(&error))),
+            };
+            drop(frames);
+            known?;
+        }
+        Ok(())
+    }
+
     async fn prompt(&self, fence: Fence, dispatch: Dispatch) -> DispatchOutcome {
         let inner = &self.inner;
         if let Err(error) = inner.check(fence) {
@@ -3612,6 +3703,34 @@ impl AgentDriver for CodexDriver {
             return Ok(());
         };
         inner.transport.respond(rpc, &result).map_err(|error| {
+            DriverError::failed(Failure::new(FailureClass::Transport, error.to_string()))
+        })
+    }
+
+    /// Codex takes no words with it. An asynchronous question and a plan review
+    /// hold nothing up, and no answer refuses them: their card goes.
+    async fn refuse_once(
+        &self,
+        fence: Fence,
+        request_id: &RequestId,
+        _note: &str,
+    ) -> Result<(), DriverError> {
+        let inner = &self.inner;
+        inner.check(fence)?;
+        let open = inner
+            .state()
+            .requests
+            .remove(request_id)
+            .ok_or_else(|| DriverError::UnknownRequest(request_id.clone()))?;
+        let Some(rpc) = open.pending.rpc_id() else {
+            return Ok(());
+        };
+        let sent = match requests::refusal_once(&open.pending) {
+            Refusal::Respond(result) => inner.transport.respond(rpc, &result),
+            Refusal::Error(error) => inner.transport.respond_error(rpc, &error),
+            Refusal::Nothing => return Ok(()),
+        };
+        sent.map_err(|error| {
             DriverError::failed(Failure::new(FailureClass::Transport, error.to_string()))
         })
     }

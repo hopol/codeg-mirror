@@ -351,6 +351,8 @@ pub(super) struct Script {
     pub(super) sent_away: Vec<(NextSource, Option<NextSource>, String)>,
     /// Why a conversation can't be opened.
     pub(super) cannot_open: Option<String>,
+    /// The conversations another process runs.
+    pub(super) elsewhere: Vec<i32>,
 }
 
 pub(super) struct FakeRuntime {
@@ -468,6 +470,10 @@ impl StopRuntime for FakeRuntime {
         true
     }
 
+    async fn takes_on(&self, conversation_id: i32) -> bool {
+        !self.script().elsewhere.contains(&conversation_id)
+    }
+
     async fn live(&self, conversation_id: i32) -> Option<LiveConversation> {
         let live = self.live_of(conversation_id)?;
         let host = Arc::clone(&live.host);
@@ -543,6 +549,8 @@ impl StopRuntime for FakeRuntime {
             .map(|instance| SwitchOption {
                 instance: instance.clone(),
                 carried: Some(Carried::Native),
+                why: None,
+                can_keep_all: false,
                 model: None,
                 same_model: true,
                 blocked: None,
@@ -1050,6 +1058,7 @@ pub(super) fn switch(slug: &str) -> StopAction {
         to: id(slug),
         model: None,
         stop_background_work: false,
+        keep_all: false,
         start: SwitchStart::default(),
     }
 }

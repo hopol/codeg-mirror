@@ -937,6 +937,40 @@ async fn a_resume_opens_the_file_by_path_and_appends_to_it() {
     }
 }
 
+/// Pi says which session it opened: for a copy, only the one in the file will do.
+#[tokio::test]
+async fn a_copied_session_is_opened_as_the_one_it_was_or_not_at_all() {
+    let session = "b99595c4-def2-447b-916a-9b5c81ffba13";
+    for (in_file, opens) in [(session, true), ("another", false)] {
+        let rig = Rig::new(Case {
+            keep_id: true,
+            ..Case::new("1.10.0/resume-model-fallback", session)
+        })
+        .await;
+        let file = testing::copy_session(
+            &transcript("1.10.0/resume-model-fallback", session),
+            &rig.sessions(),
+            None,
+        );
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(&file, text.replacen(session, in_file, 1)).unwrap();
+        let open = open_session(&rig.cwd());
+        let learned = rig.driver.learn_sessions(FENCE, &[], &open).await;
+        learned.expect("noted");
+        let resume = ResumeSession {
+            session_id: session.to_owned(),
+            store: Some(file),
+            open,
+        };
+        let opened = rig.driver.resume_session(FENCE, resume).await;
+        match opened {
+            Ok(opened) => assert!(opens && opened.session_id == session, "{opened:?}"),
+            Err(error) => assert!(!opens, "{error:?}"),
+        }
+        rig.close().await;
+    }
+}
+
 #[tokio::test]
 async fn a_model_fallback_on_resume_is_switched_back_and_reported() {
     let session = "b99595c4-def2-447b-916a-9b5c81ffba13";
@@ -2544,6 +2578,15 @@ async fn each_extension_dialog_is_a_request_answered_in_pi_s_frame() {
     // One answer per dialog.
     let again = answer_dialog(&rig, "sel", reply("red")).await;
     assert!(matches!(again, Err(DriverError::UnknownRequest(_))), "{again:?}");
+
+    // Nobody answers this one in time.
+    pi.send(&dialog("cn2", "confirm", json!({"title": "Go on?"})));
+    rig.host.until_opened("cn2").await;
+    let id = RequestId::new("cn2");
+    let refused = rig.driver.refuse_once(FENCE, &id, "Nobody was there.").await;
+    refused.unwrap();
+    let refusal = json!({"type": "extension_ui_response", "id": "cn2", "cancelled": true});
+    until_written(&pi, &refusal).await;
     rig.close().await;
 }
 

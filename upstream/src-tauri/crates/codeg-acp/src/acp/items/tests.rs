@@ -15,10 +15,9 @@ use crate::acp::session_state::{
     LiveContentBlock, SessionState, ToolCallOutput, ToolCallStatus, Transcript,
 };
 use crate::acp::types::{
-    AsyncTaskDelta, BackgroundOutstandingTask, BackgroundSettledInfo, DelegationResultSummary,
-    SessionConfigKindInfo, SessionConfigOptionInfo, SessionConfigSelectInfo,
-    SessionConfigSelectOptionInfo, SessionModeInfo, SessionModeStateInfo, SessionNotice,
-    ToolCallImageInfo,
+    AsyncTaskDelta, BackgroundOutstandingTask, BackgroundSettledInfo, SessionConfigKindInfo,
+    SessionConfigOptionInfo, SessionConfigSelectInfo, SessionConfigSelectOptionInfo,
+    SessionModeInfo, SessionModeStateInfo, SessionNotice, ToolCallImageInfo,
 };
 use crate::models::message::{ContentBlock, MessageTurn, TurnRole};
 
@@ -612,6 +611,57 @@ fn opencode_turn_with_a_subagent() {
 /// Text after a tool call of the same OpenCode message continues that
 /// message's item, as its row has one text.
 #[test]
+fn an_extensions_answer_shows_on_its_call() {
+    let answered = |call: &str, origin: &str| AcpEvent::ToolApproval {
+        approval: ToolApprovalInfo {
+            tool_call_id: call.into(),
+            option_kind: "allow_once".into(),
+            option_name: "Yes · acme.guard: reads only".into(),
+            origin: origin.into(),
+            decided_at: DateTime::from_timestamp(1_766_500_001, 0).unwrap(),
+        },
+    };
+    let runs = |id: &str| tool(id, "ls", "execute", "in_progress", json!({}));
+    let mut live = Live::in_turn(AgentType::Cline);
+    // The call shows already, or comes after.
+    live.send(runs("c1"));
+    live.send(answered("c1", "extension"));
+    live.send(answered("c2", "extension"));
+    live.send(runs("c2"));
+    for native in ["c1", "c2"] {
+        live.send(update(native, json!({ "status": "completed", "output": "a.txt" })));
+        let (item, call) = live.call(native);
+        assert_eq!(item.status, ItemStatus::Completed);
+        assert_eq!(call.output.as_deref(), Some("a.txt"));
+        let approval = call.approval.as_ref().expect("the answer");
+        assert_eq!(approval.label.as_deref(), Some("Yes · acme.guard: reads only"));
+        assert!(matches!(approval.origin, Some(AnswerOrigin::Extension { .. })));
+    }
+    // The user's is on the call by its request.
+    live.send(runs("c3"));
+    live.send(answered("c3", "user"));
+    assert_eq!(live.call("c3").1.approval, None);
+    // One about a call that never shows is told by itself.
+    live.send(answered("c4", "extension"));
+    live.end("end_turn");
+    let told = |live: &Live| {
+        let notices = live.transcript.items().filter_map(|item| match &item.body {
+            ItemBody::Notice { detail, .. } => detail.clone(),
+            _ => None,
+        });
+        notices.collect::<Vec<_>>()
+    };
+    assert_eq!(told(&live), ["Yes · acme.guard: reads only"]);
+    // Between turns, as a sub-agent works on: at once, and not again in the
+    // next turn.
+    live.send(answered("c5", "extension"));
+    assert_eq!(told(&live).len(), 2);
+    live.begin("t2");
+    live.end("end_turn");
+    assert_eq!(told(&live).len(), 2);
+}
+
+#[test]
 fn an_opencode_message_has_one_text_item() {
     let mut live = Live::in_turn(AgentType::OpenCode);
     live.send_all([
@@ -944,57 +994,31 @@ fn cursor_tools() {
     assert_eq!(live.call("sh").1.canonical, ToolCanonical::Shell);
     assert_eq!(live.call("query").1.canonical, ToolCanonical::Codeg);
 
-    // The broker claims the nameless call.
+    // Its result tells which tool the nameless call was (`dialect::cursor`).
     live.send(update(
         "mcp",
-        json!({"meta": {"codeg.delegation": {"task_id": "d1", "status": "running"}}}),
+        json!({"title": "codeg-mcp__start_agent", "status": "completed"}),
     ));
-    live.send(AcpEvent::DelegationStarted {
-        parent_connection_id: "conn".into(),
-        parent_tool_use_id: "mcp".into(),
-        child_connection_id: "child".into(),
-        child_conversation_id: 42,
-        agent_type: AgentType::Codex,
-        task_preview: "Build it".into(),
-        task_id: "d1".into(),
-        assistant_id: None,
-        assistant_name: None,
-        bot_uid: None,
-    });
     live.assert_same();
-    let (item, call) = live.call("mcp");
-    assert_eq!(call.name, "delegate_to_agent");
-    let id = ItemId::new(format!("{}:delegation", item.id));
-    let delegation = live.transcript.item(&id).unwrap().clone();
-    assert_eq!(delegation.parent_id.as_ref(), Some(&item.id));
-    assert!(matches!(
-        &delegation.body,
-        ItemBody::Delegation { task_id, child_conversation_id: Some(42), agent: Some(agent), .. }
-            if task_id == "d1" && agent.kind() == AgentType::Codex
-    ));
-    // It outlives the turn, and its end is its own.
-    live.end("end_turn");
-    assert_eq!(
-        live.transcript.item(&id).unwrap().status,
-        ItemStatus::InProgress
-    );
-    live.send(AcpEvent::DelegationCompleted {
-        parent_connection_id: "conn".into(),
-        parent_tool_use_id: "mcp".into(),
-        child_connection_id: "child".into(),
-        child_conversation_id: 42,
-        agent_type: AgentType::Codex,
-        result: DelegationResultSummary::Err {
-            error_code: "canceled".into(),
-        },
-        assistant_id: None,
-        assistant_name: None,
-        bot_uid: None,
-    });
-    assert_eq!(
-        live.transcript.item(&id).unwrap().status,
-        ItemStatus::Cancelled
-    );
+    let (_, call) = live.call("mcp");
+    assert_eq!(call.name, "codeg-mcp__start_agent");
+    assert_eq!(call.canonical, ToolCanonical::Codeg);
+}
+
+/// The arguments are in the title, or the server goes by another name.
+#[test]
+fn a_codeg_tool_is_named_alike_whatever_the_host_calls_it() {
+    for (kind, title) in [
+        (AgentType::DeepSeek, "mcp__a1_codeg-mcp__start_agent"),
+        (AgentType::Hermes, "mcp__editor_codeg_mcp_a45ed086__start_agent: ui"),
+        (AgentType::Gemini, "start_agent(name: ui, task: build it)"),
+    ] {
+        let mut live = Live::in_turn(kind);
+        live.send(tool("c1", title, "other", "pending", json!({})));
+        let (_, call) = live.call("c1");
+        assert_eq!(call.name, "mcp__codeg-mcp__start_agent", "{title}");
+        assert_eq!(call.canonical, ToolCanonical::Codeg, "{title}");
+    }
 }
 
 /// Grok: a sub-agent the turn waits for says how far it is on updates of its
@@ -1073,10 +1097,10 @@ fn grok_tools_and_background_subagent() {
         update("out", json!({"title": "/bin/bash -lc 'pnpm dev'", "status": "completed"})),
         tool(
             "mcp",
-            "codeg-mcp__cancel_delegation",
+            "codeg-mcp__stop_agent",
             "other",
             "pending",
-            json!({"input": {"task_id": "d1"}, "meta": {"x.ai/tool": {"name": "use_tool"}}}),
+            json!({"input": {"name": "ui"}, "meta": {"x.ai/tool": {"name": "use_tool"}}}),
         ),
         tool(
             "call-1",

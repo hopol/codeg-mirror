@@ -35,7 +35,14 @@ import { AskQuestionResultCard } from "../ask-question-result-card"
 import { CODEG_MCP_TOOL_ICONS, CodegMcpToolCard } from "../codeg-mcp-tool-card"
 import { GoalRunPart, GoalToolCallPart } from "../goal-tool-call"
 import { isCodegMcpWorkbenchTool } from "@/lib/codeg-mcp-tool"
+import { AgentMessageRow } from "./rows/agent-message-row"
 import { AgentRow } from "./rows/agent-row"
+import {
+  ListAgentsRow,
+  StartAgentRow,
+  StopAgentRow,
+  TellAgentRow,
+} from "./rows/agent-tool-rows"
 import { BackgroundTaskRows } from "./rows/background-task-rows"
 import { CollabAgentRow } from "./rows/collab-agent-row"
 import { CommandGroupRow, CommandRow } from "./rows/command-rows"
@@ -81,6 +88,8 @@ const AFTER = "window-after"
 const CARD_KINDS = new Set([
   "agent",
   "collab-agent",
+  "start-agent",
+  "tell-agent",
   "delegation",
   "delegation-resume",
   "question",
@@ -500,6 +509,8 @@ function StepView({
       )
     case "tool-result":
       return <ToolResultRow step={step} />
+    case "agent-message":
+      return <AgentMessageRow step={step} />
     case "tool":
       return <ToolStepView step={step} />
     case "plan":
@@ -625,6 +636,14 @@ function CodegToolStepView({ step }: { step: ToolStep }) {
       return <AgentRow step={step} />
     case "collab-agent":
       return <CollabAgentRow step={step} />
+    case "start-agent":
+      return <StartAgentRow step={step} />
+    case "tell-agent":
+      return <TellAgentRow step={step} />
+    case "list-agents":
+      return <ListAgentsRow step={step} />
+    case "stop-agent":
+      return <StopAgentRow step={step} />
     case "delegation":
       return <DelegationRow step={step} />
     case "delegation-resume":
@@ -738,6 +757,10 @@ function CodegToolStepView({ step }: { step: ToolStep }) {
 function hostedKindKey(kind: string) {
   switch (kind) {
     case "agent":
+    case "start-agent":
+    case "tell-agent":
+    case "list-agents":
+    case "stop-agent":
       return "kind.agent" as const
     case "delegation":
     case "delegation-status":

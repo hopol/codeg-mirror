@@ -162,6 +162,18 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::conversations::list_child_conversations),
         )
         .route(
+            "/get_collab_tree",
+            post(handlers::collab::get_collab_tree),
+        )
+        .route(
+            "/get_collab_at_work",
+            post(handlers::collab::get_collab_at_work),
+        )
+        .route(
+            "/stop_collab_agent",
+            post(handlers::collab::stop_collab_agent),
+        )
+        .route(
             "/get_delegation_settings",
             post(handlers::delegation::get_delegation_settings),
         )
@@ -204,6 +216,10 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         .route(
             "/set_question_settings",
             post(handlers::question::set_question_settings),
+        )
+        .route(
+            "/list_pending_questions",
+            post(handlers::question::list_pending_questions),
         )
         .route(
             "/get_session_info_settings",
@@ -1730,22 +1746,6 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         .route(
             "/acp_update_deepseek_provider_routes",
             post(handlers::acp::acp_update_deepseek_provider_routes),
-        )
-        .route(
-            "/acp_antigravity_login_start",
-            post(handlers::acp::acp_antigravity_login_start),
-        )
-        .route(
-            "/acp_antigravity_login_finish",
-            post(handlers::acp::acp_antigravity_login_finish),
-        )
-        .route(
-            "/acp_antigravity_login_cancel",
-            post(handlers::acp::acp_antigravity_login_cancel),
-        )
-        .route(
-            "/acp_antigravity_sign_out",
-            post(handlers::acp::acp_antigravity_sign_out),
         )
         .route(
             "/acp_cursor_trust_workspace",

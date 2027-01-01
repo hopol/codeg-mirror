@@ -4,6 +4,7 @@ home, with the scripted model of fake_llm.py."""
 import json
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -11,6 +12,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -100,6 +102,7 @@ class Run:
         self.source = agent  # what conversations run on; the agent's own settings
         self.keys = {}  # source -> the key its requests carry
         self.seen = {}  # every process that ever ran under the server
+        self.also = []  # models its providers have besides the one it starts with
         self.others = {}  # agent -> program, of those the suite needs beside this one
         self.announcements = []  # what `webhook` heard
 
@@ -302,6 +305,10 @@ class Run:
             if x.get("api") and x.get("kind") not in aside and x.get("arg") not in aside
         ]
 
+    def open_gate(self, file):
+        """The model goes on with every `GATE <file> …`."""
+        (self.root / "logs" / file).touch()
+
     # --- setting up ---------------------------------------------------------
 
     def setup(self):
@@ -388,13 +395,15 @@ class Run:
             "name": name,
             "apiKey": key,
             "endpoints": [endpoint],
-            "models": [{"id": model, "name": model.replace("fake-", "Fake ")}],
+            "models": [{"id": id, "name": id.replace("fake-", "Fake ")} for id in (model, *self.also)],
         }
         made = self.must("create_model_provider", {"input": provider})
+        if claude:
+            model = json.dumps({"main": model, **({"pickerModels": self.also} if self.also else {})})
         target = {
             "kind": self.agent,
             "protocol": protocol,
-            "model": json.dumps({"main": model}) if claude else model,
+            "model": model,
         }
         id = self.must("source_add_provider", {"input": {"providerId": made["id"], "targets": [target]}})[0]["id"]
         self.keys[id] = key
@@ -420,8 +429,25 @@ class Run:
 
     def add_login(self, **input):
         """One more login of the agent, signed in to already: its id."""
-        id = self.must("source_add_login", {"input": {"kind": self.agent, **input}})["id"]
-        self.must("source_add_finish", {"id": id})
+        body = {"input": {"kind": self.agent, **input}}
+        if self.agent == "codex":
+            # It signs in with OpenAI alone, in no terminal: what that would
+            # bring about is put there.
+            id = self.must("source_add_login", body)["id"]
+            with closing(sqlite3.connect(self.root / "data/codeg.db", timeout=10)) as db, db:
+                db.execute("UPDATE agent_instance SET pending = 0 WHERE id = ?", (id,))
+            self.must("agent_auth_cancel", {"instance": id})
+            return id
+        # The login is there already, in the folder or in `env`: Codeg sees no
+        # new one come, and takes the user's word.
+        added = self.must("source_add_login", {**body, "interaction": {"type": "terminal", "command": ""}})
+        id = added["id"]
+        flow = lambda: self.must("agent_auth_flow", {"instance": id}) or {}
+        if not until(lambda: flow().get("can_confirm"), 60):
+            raise RuntimeError(f"the sign-in of {id}: {flow()}")
+        self.must("agent_auth_confirm", {"instance": id, "flow": flow()["id"]})
+        if not until(lambda: flow().get("phase") == "succeeded", 30):
+            raise RuntimeError(f"the sign-in of {id} doesn't end: {flow()}")
         return id
 
     def wait_ready(self, instance, secs=30, any_state=False):

@@ -38,9 +38,9 @@
 //!
 //! `<segment>:<kind>:<session>:<ref>` with `<ref>` = `tool:<call>`,
 //! `task:<task>`, or `live:<turn>:<n>` for what has no id of its own; a
-//! call's derived items append `:subagent` / `:delegation`, and a call id an
-//! agent uses again in a later turn gets `@<n>`, and so does the failure of a
-//! turn's later attempt. From the connection's second session, or second
+//! call's derived item appends `:subagent`, and a call id an agent uses again
+//! in a later turn gets `@<n>`, and so does the failure of a turn's later
+//! attempt. From the connection's second session, or second
 //! process, on, `<session>` ends in `#<n>`. They are deterministic and unique
 //! within the connection, not equal to history's. OpenCode's follow
 //! `item_ids::opencode`: its provisional prompt and error ids are rebound by
@@ -69,13 +69,14 @@ use chrono::{DateTime, Utc};
 use codeg_history::item_ids::copilot::CopilotIds;
 use codeg_history::item_ids::opencode;
 use codeg_protocol::agent::{
-    AgentEvent, Failure, FailureClass, Item, ItemBody, ItemId, ItemStatus, NoticeSeverity,
-    SessionPatch, TextChannel, TodoEntry, TodoStatus, TurnId, UserBlock, UserMessageSource,
+    AgentEvent, AnswerOrigin, Failure, FailureClass, IntentAction, IntentScope, Item, ItemBody,
+    ItemId, ItemStatus, NoticeSeverity, OptionIntent, RequestId, SessionPatch, TextChannel,
+    TodoEntry, TodoStatus, ToolApproval, TurnId, UserBlock, UserMessageSource,
 };
 
 use crate::acp::feedback::{FeedbackItem, FeedbackStatus};
 use crate::acp::types::{
-    AcpEvent, ConnectionStatus, DelegationResultSummary, PlanEntryInfo, SessionFailureRecord,
+    AcpEvent, ConnectionStatus, PlanEntryInfo, SessionFailureRecord, ToolApprovalInfo,
     TurnCompletionOrigin, UserMessageBlock,
 };
 use crate::models::agent::AgentType;
@@ -87,42 +88,44 @@ use self::session::SessionFacts;
 pub(crate) use self::session::config_options;
 pub use self::session::MODE_OPTION_ID;
 
-/// The `delegation` item of a `DelegationStarted`: what the child conversation
-/// is, for the row of the call that started it. `None` for any other event.
-pub(crate) fn delegation_body(event: &AcpEvent) -> Option<ItemBody> {
-    let AcpEvent::DelegationStarted {
-        child_connection_id,
-        child_conversation_id,
-        agent_type,
-        task_preview,
-        task_id,
-        assistant_id,
-        assistant_name,
-        ..
-    } = event
-    else {
-        return None;
-    };
-    Some(ItemBody::Delegation {
-        task_id: task_id.clone(),
-        child_conversation_id: Some(*child_conversation_id),
-        child_connection_id: some_text(child_connection_id),
-        agent: Some(codeg_protocol::agent::AgentInstanceId::default_for(*agent_type)),
-        preview: some_text(task_preview),
-        assistant_id: *assistant_id,
-        assistant_name: assistant_name.clone(),
-    })
+/// An approval record as the call's answered approval. The record keeps no
+/// request id or option id: the request id is `approval:<tool call id>`.
+pub(crate) fn recorded_approval(record: &ToolApprovalInfo) -> ToolApproval {
+    ToolApproval {
+        request_id: RequestId::new(format!("approval:{}", record.tool_call_id)),
+        option_id: None,
+        label: Some(record.option_name.clone()).filter(|label| !label.is_empty()),
+        intent: option_intent(&record.option_kind),
+        origin: Some(answer_origin(&record.origin)),
+        at: Some(record.decided_at),
+    }
 }
 
-/// How a delegation that ended with `result` shows.
-pub(crate) fn delegation_status(result: &DelegationResultSummary) -> ItemStatus {
-    match result {
-        DelegationResultSummary::Ok { .. } => ItemStatus::Completed,
-        DelegationResultSummary::Err { error_code } if error_code == "canceled" => {
-            ItemStatus::Cancelled
-        }
-        DelegationResultSummary::Err { .. } => ItemStatus::Failed,
+/// An ACP option kind (`allow_once`, `reject_always`, …) as an intent.
+fn option_intent(kind: &str) -> Option<OptionIntent> {
+    let (action, scope) = match kind {
+        "allow_once" => (IntentAction::Allow, IntentScope::Once),
+        "allow_always" => (IntentAction::Allow, IntentScope::Always),
+        "reject_once" => (IntentAction::Reject, IntentScope::Once),
+        "reject_always" => (IntentAction::Reject, IntentScope::Always),
+        _ => return None,
+    };
+    Some(OptionIntent { action, scope })
+}
+
+/// The origin kind of an extension's answer.
+const BY_EXTENSION: &str = "extension";
+
+/// A record's origin kind as the contract's origin; one whose details the
+/// record doesn't keep (a CLI run's id, an assistant's) is `other`. Which
+/// extension it was, the record's label says.
+fn answer_origin(kind: &str) -> AnswerOrigin {
+    if kind == BY_EXTENSION {
+        return AnswerOrigin::Extension {
+            instance: String::new(),
+        };
     }
+    serde_json::from_value(serde_json::json!({ "type": kind })).unwrap_or(AnswerOrigin::Other)
 }
 
 /// See the module docs.
@@ -156,12 +159,12 @@ pub struct ItemMapper {
     calls: HashMap<String, Call>,
     /// The other calls of earlier turns.
     past_calls: Recent<PastCall>,
+    /// What an extension answered about calls of the turn not seen yet.
+    approvals: HashMap<String, ToolApproval>,
     /// Running background work by task id.
     tasks: HashMap<String, Task>,
     /// Background work that ended.
     past_tasks: Recent<PastTask>,
-    /// Delegations by the call that made them.
-    delegations: HashMap<String, Item>,
     /// The latest revision seen of each failure record.
     failures: Recent<u64>,
     facts: SessionFacts,
@@ -245,9 +248,9 @@ impl ItemMapper {
             steers: HashMap::new(),
             calls: HashMap::new(),
             past_calls: Recent::new(),
+            approvals: HashMap::new(),
             tasks: HashMap::new(),
             past_tasks: Recent::new(),
-            delegations: HashMap::new(),
             failures: Recent::new(),
             facts: SessionFacts::default(),
         }
@@ -444,18 +447,6 @@ impl ItemMapper {
             AcpEvent::BackgroundTaskProgress {
                 tool_use_id, meta, ..
             } => self.background_progress(tool_use_id, meta, &mut out),
-            AcpEvent::DelegationStarted {
-                parent_tool_use_id, ..
-            } => {
-                if let Some(body) = delegation_body(event) {
-                    self.delegation_started(parent_tool_use_id, body, now, &mut out);
-                }
-            }
-            AcpEvent::DelegationCompleted {
-                parent_tool_use_id,
-                result,
-                ..
-            } => self.delegation_completed(parent_tool_use_id, result, &mut out),
             AcpEvent::TurnComplete {
                 origin,
                 stop_reason,
@@ -494,12 +485,18 @@ impl ItemMapper {
             | AcpEvent::PromptSuggestion { .. }
             | AcpEvent::RemoteControl { .. }
             | AcpEvent::SessionConfigStale { .. } => self.session_event(event, &mut out),
+            // An extension answers without a card, so no request shows it; it
+            // also says why. Any other answer is on the call by its request.
+            AcpEvent::ToolApproval { approval } => {
+                if approval.origin == BY_EXTENSION {
+                    self.approved(&approval.tool_call_id, recorded_approval(approval), &mut out);
+                }
+            }
             // The broker's and the TurnController's, or Codeg's own records
             // that no item or session field stands for.
             AcpEvent::PermissionRequest { .. }
             | AcpEvent::PermissionQueueDepth { .. }
             | AcpEvent::PermissionResolved { .. }
-            | AcpEvent::ToolApproval { .. }
             | AcpEvent::QuestionRequest { .. }
             | AcpEvent::QuestionResolved { .. }
             | AcpEvent::PlanApprovalRequest { .. }
@@ -518,7 +515,7 @@ impl ItemMapper {
             | AcpEvent::UsageLimitsReport { .. }
             | AcpEvent::ComposerModeChanged { .. }
             | AcpEvent::SessionLoadFailed { .. }
-            | AcpEvent::DelegationChildRunning { .. }
+            | AcpEvent::AgentsAtWork { .. }
             | AcpEvent::ConnectionReplaced { .. }
             | AcpEvent::UserPromptSent { .. } => {}
         }
@@ -541,6 +538,7 @@ impl ItemMapper {
     }
 
     fn end_turn(&mut self, cancelled: bool, out: &mut Vec<AgentEvent>) {
+        self.tell_unseen_approvals(out);
         let Some(mut turn) = self.turn.take() else {
             return;
         };
@@ -552,6 +550,22 @@ impl ItemMapper {
         self.clear_retry(out);
         self.settle_calls(&turn.id, cancelled, out);
         self.ended = Some(turn.id);
+    }
+
+    /// Some agents never show a sub-agent's call they asked about: what an
+    /// extension answered then stands in the transcript on its own.
+    fn tell_unseen_approvals(&mut self, out: &mut Vec<AgentEvent>) {
+        let mut unseen: Vec<ToolApproval> = self.approvals.drain().map(|(_, it)| it).collect();
+        unseen.sort_by_key(|approval| approval.at);
+        for approval in unseen {
+            self.tell_approval(approval, out);
+        }
+    }
+
+    fn tell_approval(&mut self, approval: ToolApproval, out: &mut Vec<AgentEvent>) {
+        let text = "An extension answered a permission request";
+        let at = approval.at.unwrap_or_else(Utc::now);
+        self.notice(NoticeSeverity::Info, text, approval.label.as_deref(), at, out);
     }
 
     fn turn_id(&self) -> Option<TurnId> {

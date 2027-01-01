@@ -32,13 +32,16 @@ sys.dont_write_bytecode = True
 
 import host_os  # noqa: E402
 from harness import PROGRAM, Run  # noqa: E402
+import suites_agents  # noqa: E402
 import suites_commands  # noqa: E402
 import suites_delivery  # noqa: E402
+import suites_keep_all  # noqa: E402
 import suites_provider  # noqa: E402
 import suites_questions  # noqa: E402
 import suites_restart  # noqa: E402
 import suites_restart_goes_on  # noqa: E402
 import suites_scheduled  # noqa: E402
+import suites_sign_in  # noqa: E402
 import suites_switch  # noqa: E402
 from suites import SUITES  # noqa: E402
 
@@ -46,12 +49,15 @@ from suites import SUITES  # noqa: E402
 # suites leave room for them.
 BESIDE = (
     suites_switch,
+    suites_agents,
     suites_commands,
     suites_restart_goes_on,
     suites_delivery,
+    suites_keep_all,
     suites_restart,
     suites_scheduled,
     suites_questions,
+    suites_sign_in,
 )
 for more in (*BESIDE, suites_provider):
     SUITES.update(more.SUITES)
@@ -78,7 +84,7 @@ if host_os.WINDOWS:
     # installer. One agent after the other: a part of Codeg and of the CLIs
     # finds the account's own home, whatever the environment says.
     AGENTS = [agent for agent in PROGRAM if agent not in (*suites_provider.OWN, "zcode")]
-    ALL_SUITES, AT_ONCE = ["basics", "trouble"], 1
+    ALL_SUITES, AT_ONCE = ["basics", "trouble", "keep"], 1
 
 
 def tested(agent):

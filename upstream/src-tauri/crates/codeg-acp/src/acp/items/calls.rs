@@ -1,5 +1,4 @@
-//! Tool calls and what hangs off them: sub-agents, background tasks,
-//! delegations.
+//! Tool calls and what hangs off them: sub-agents and background tasks.
 
 use std::collections::BTreeMap;
 
@@ -11,14 +10,14 @@ use codeg_history::history_events::{
 use codeg_history::item_ids::opencode;
 use codeg_protocol::agent::{
     AgentEvent, BackgroundTaskKind, Image, Item, ItemBody, ItemId, ItemStatus, Location,
-    NoticeSeverity, SubagentProgress, ToolCall, ToolCanonical, TurnId, UNMODELLED_PAYLOAD_CAP,
+    NoticeSeverity, SubagentProgress, ToolApproval, ToolCall, ToolCanonical, TurnId,
+    UNMODELLED_PAYLOAD_CAP,
 };
 use serde_json::{Map, Value};
 
 use crate::acp::types::{
     async_task_kind, AsyncTaskDelta, AsyncTaskRecord, BackgroundOutstandingTask,
-    BackgroundSettledInfo, BackgroundTaskKind as OutstandingKind, DelegationResultSummary,
-    ToolCallImageInfo,
+    BackgroundSettledInfo, BackgroundTaskKind as OutstandingKind, ToolCallImageInfo,
 };
 use crate::models::message::{MessageRole, MessageTurn, TurnRole, UnifiedMessage};
 use crate::parsers::claude::BACKGROUND_TASK_MARKER;
@@ -520,6 +519,27 @@ impl ItemMapper {
         launch.launch.then_some((parent, &launch.item_id))
     }
 
+    /// The call `native` was answered with `approval`: the call as it shows,
+    /// with that on it; one that doesn't show yet will have it from the start.
+    /// Between turns no call begins, so none is waited for.
+    pub(super) fn approved(
+        &mut self,
+        native: &str,
+        approval: ToolApproval,
+        out: &mut Vec<AgentEvent>,
+    ) {
+        let shown = self.calls.get(native).and_then(|call| call.shown.clone());
+        match shown {
+            Some(item) => out.push(AgentEvent::ItemUpsert {
+                item: with_approval(item, Some(approval)),
+            }),
+            None if self.turn.is_none() => self.tell_approval(approval, out),
+            None => {
+                self.approvals.insert(native.to_owned(), approval);
+            }
+        }
+    }
+
     /// Send what changed about the call since it was last sent.
     fn show_call(&mut self, native: &str, out: &mut Vec<AgentEvent>) {
         let Some(item) = self.calls.get(native).map(|call| self.call_item(native, call)) else {
@@ -533,7 +553,9 @@ impl ItemMapper {
         }
         match call.shown.as_ref() {
             Some(shown) => changes(shown, &item, out),
-            None => out.push(AgentEvent::ItemUpsert { item: item.clone() }),
+            None => out.push(AgentEvent::ItemUpsert {
+                item: with_approval(item.clone(), self.approvals.remove(native)),
+            }),
         }
         call.shown = Some(item);
         self.show_subagent(native, out);
@@ -1083,41 +1105,15 @@ impl ItemMapper {
             }
         }
     }
+}
 
-    // --- Delegations ------------------------------------------------------
-
-    /// `body` is the delegation the call `native` made.
-    pub(super) fn delegation_started(
-        &mut self,
-        native: &str,
-        body: ItemBody,
-        now: DateTime<Utc>,
-        out: &mut Vec<AgentEvent>,
-    ) {
-        let item = Item {
-            id: ItemId::new(format!("{}:delegation", self.tool_call_item_id(native))),
-            turn_id: self.turn_id(),
-            parent_id: self.known_call(Some(native)),
-            status: ItemStatus::InProgress,
-            at: Some(now),
-            body,
-        };
-        out.push(AgentEvent::ItemUpsert { item: item.clone() });
-        self.delegations.insert(native.to_owned(), item);
+/// `item` with `approval`, when it is a call. Not what is kept as shown: an
+/// upsert without an approval leaves the one there is.
+fn with_approval(mut item: Item, approval: Option<ToolApproval>) -> Item {
+    if let (Some(approval), ItemBody::ToolCall(call)) = (approval, &mut item.body) {
+        call.approval = Some(approval);
     }
-
-    pub(super) fn delegation_completed(
-        &mut self,
-        native: &str,
-        result: &DelegationResultSummary,
-        out: &mut Vec<AgentEvent>,
-    ) {
-        // A completion names no task: without its start there is no item.
-        let Some(item) = self.delegations.remove(native) else {
-            return;
-        };
-        close(&item.id, super::delegation_status(result), out);
-    }
+    item
 }
 
 fn is_open(status: ItemStatus) -> bool {

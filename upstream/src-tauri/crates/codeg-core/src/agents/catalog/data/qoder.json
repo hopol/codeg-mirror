@@ -5,7 +5,7 @@
   "install": [
     { "type": "npm", "package": "@qoder-ai/qodercli", "min_node": "20.9.0" }
   ],
-  "tested_version": "1.2.7",
+  "tested_version": "1.2.9",
   "home_vars": [["QODER_CONFIG_DIR", "QODER_CLI_HOME"]],
   "store_vars": ["QODER_CONFIG_DIR_NAME"],
   "account_modes": ["separate_folder"],
@@ -30,6 +30,8 @@
     "resumes_after_background_work": false,
     "out_of_turn_activity": false
   },
+  "tool_call_limit": { "secs": 100000 },
+  "own_question_tool": true,
   "settings_sections": [
     "sources",
     "defaults",
@@ -43,5 +45,7 @@
     ["acceptEdits", "edits"],
     ["auto", "auto"],
     ["yolo", "full"]
-  ]
+  ],
+  "secret_files": [".auth/user"],
+  "sign_out_files": [".auth/user"]
 }

@@ -133,19 +133,24 @@ fn mcp_family(kind: AgentType, name: &str) -> ToolCanonical {
 /// The family the name alone gives, `normalized` being
 /// [`normalize_tool_name`] of it, lower-cased.
 fn family_by_name(kind: AgentType, raw: &str, normalized: &str) -> Option<ToolCanonical> {
-    if let Some(family) = enum_family(&canonicalize_tool_name(strip_quotes(raw.trim()))) {
+    let spelled = canonicalize_tool_name(strip_quotes(raw.trim()));
+    // Kiro names no server, and has no tools of its own by these names.
+    if kind == AgentType::Kiro && COMPANION_AGENT_TOOLS.contains(&spelled.as_str()) {
+        return Some(ToolCanonical::Codeg);
+    }
+    if let Some(family) = enum_family(&spelled) {
         return Some(family);
     }
     if let Some(family) = normalized_family(normalized) {
         return Some(family);
     }
-    if let Some(server) = mcp_server(raw) {
-        return Some(server_family(server));
+    if let Some((server, tool)) = mcp_server(raw) {
+        return Some(server_family(server, tool));
     }
     if matches!(kind, AgentType::Cursor | AgentType::Grok) {
         if let Some((server, tool)) = raw.trim().split_once("__") {
             if !server.is_empty() && !tool.is_empty() {
-                return Some(server_family(server));
+                return Some(server_family(server, tool));
             }
         }
     }
@@ -201,7 +206,8 @@ fn normalized_family(name: &str) -> Option<ToolCanonical> {
         "monitor" => ToolCanonical::Monitor,
         "create_goal" | "update_goal" | "get_goal" => ToolCanonical::Goal,
         "lsp" => ToolCanonical::Lsp,
-        "delegate_to_agent"
+        OWN_AGENT_TOOL
+        | "delegate_to_agent"
         | "get_delegation_status"
         | "cancel_delegation"
         | "resume_delegation"
@@ -226,20 +232,23 @@ fn normalized_family(name: &str) -> Option<ToolCanonical> {
 }
 
 /// `codeg` for Codeg's own MCP servers (`codeg`, `codeg-mcp`,
-/// `codeg-delegate`, …), `mcp` for any other.
-fn server_family(server: &str) -> ToolCanonical {
+/// `codeg-delegate`, …), `mcp` for any other, and for an agent tool: one of
+/// codeg's was known by its whole name ([`is_own_agent_tool`]).
+fn server_family(server: &str, tool: &str) -> ToolCanonical {
     let server = server.trim().to_ascii_lowercase();
-    if server == "codeg" || server.starts_with("codeg-") || server.starts_with("codeg_") {
+    if COMPANION_AGENT_TOOLS.contains(&canonicalize_tool_name(tool).as_str()) {
+        ToolCanonical::Mcp
+    } else if server == "codeg" || server.starts_with("codeg-") || server.starts_with("codeg_") {
         ToolCanonical::Codeg
     } else {
         ToolCanonical::Mcp
     }
 }
 
-/// `parseMcpToolName`'s server: `mcp__<server>__<tool>`, or
+/// `parseMcpToolName`'s server and tool: `mcp__<server>__<tool>`, or
 /// `<server>/<tool>` (also `.` and `:`) unless the prefix is a function
 /// namespace.
-fn mcp_server(raw: &str) -> Option<&str> {
+fn mcp_server(raw: &str) -> Option<(&str, &str)> {
     static PREFIXED: OnceLock<Regex> = OnceLock::new();
     static SEPARATED: OnceLock<Regex> = OnceLock::new();
     let prefixed =
@@ -250,14 +259,15 @@ fn mcp_server(raw: &str) -> Option<&str> {
     });
     let name = raw.trim();
     if let Some(captures) = prefixed.captures(name) {
-        return captures.get(1).map(|server| server.as_str());
+        return Some((captures.get(1)?.as_str(), captures.get(2)?.as_str()));
     }
-    let server = separated.captures(name)?.get(1)?.as_str();
+    let captures = separated.captures(name)?;
+    let (server, tool) = (captures.get(1)?.as_str(), captures.get(2)?.as_str());
     let namespace = matches!(
         server.to_ascii_lowercase().as_str(),
         "functions" | "multi_tool_use" | "tools"
     );
-    (!namespace).then_some(server)
+    (!namespace).then_some((server, tool))
 }
 
 /// `inferFromInput`, for a call the name left open. `title` is the native
@@ -291,7 +301,7 @@ fn family_by_input(input: &Value, title: &str) -> Option<ToolCanonical> {
         return Some(family.unwrap_or(if provider.is_empty() {
             ToolCanonical::Other
         } else {
-            server_family(provider)
+            server_family(provider, tool)
         }));
     }
 
@@ -447,10 +457,9 @@ fn is_web_search_marker(object: &Map<String, Value>) -> bool {
 /// in a string or a comment (`//`, `/* … */`, a line starting with `#`).
 ///
 /// A lighter cut of `codeg-core`'s `acp::delegation_shape::
-/// code_mode_call_site`, which sits above this crate: any such call counts,
-/// not only one reached through a `tools` accessor, and branches and regex
-/// literals are not weighed. It only names the family, so a false positive
-/// draws a Codeg card, never a broker registration.
+/// code_mode_delegates`, which sits above this crate: any such call counts,
+/// not only one reached through a `tools` accessor, and regex literals are not
+/// weighed. It only names the family, so a false positive draws a Codeg card.
 fn calls_delegate_to_agent(code: &str) -> bool {
     const NAME: &[u8] = b"delegate_to_agent";
     let b = code.as_bytes();
@@ -711,7 +720,79 @@ const COMPANION_SUFFIXES: &[(&str, &str)] = &[
     ("check_user_feedback", "check_user_feedback"),
 ];
 
+/// The tools agents have for one another. Other servers, and agents themselves
+/// (Codex's `list_agents`, Cursor's `stop_agent`), have some of the same name:
+/// they are codeg's under its own server name only ([`is_own_agent_tool`]).
+const COMPANION_AGENT_TOOLS: &[&str] = &["start_agent", "tell_agent", "list_agents", "stop_agent"];
+
+/// What one of them normalizes to. No tool has a name like it.
+const OWN_AGENT_TOOL: &str = "codeg-mcp agent tool";
+
+/// Whether `name` is `tool` behind the name of codeg's server (`codeg-mcp`,
+/// `codeg` in Pi) in any host's spelling, `AGENT_TOOL_RE` of the TS. Only an
+/// `mcp`, and the `Run` of Antigravity's titles, may stand ahead of the
+/// server: `other-codeg` is another one.
+pub fn is_own_agent_tool(name: &str, tool: &str) -> bool {
+    let gap = |c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit());
+    let name = canonicalize_tool_name(strip_quotes(name));
+    let Some(head) = name.strip_suffix(tool) else {
+        return false;
+    };
+    let server = head.trim_end_matches(gap);
+    let whole = server.strip_prefix("run_").unwrap_or(server);
+    let whole = whole
+        .strip_prefix("mcp")
+        .filter(|rest| rest.starts_with(gap))
+        .map_or(whole, |rest| rest.trim_start_matches(gap));
+    server.len() < head.len() && matches!(whole, "codeg" | "codeg_mcp")
+}
+
+/// The name of codeg's tool that `title` stands for, in the spelling every
+/// reader knows (`mcp__codeg-mcp__start_agent`), where a host spells it in a way
+/// of its own:
+/// - a server renamed for its session: DeepSeek's `a1_codeg-mcp`, Hermes'
+///   `editor_codeg_mcp_1f2e3d4c`;
+/// - its arguments in the title: `<name>: …` (Hermes, Cline, OpenClaw),
+///   `<tool>(…)` (Gemini, which then leaves out the server);
+/// - `<tool> (<server> MCP Server)` (Gemini, its history too).
+///
+/// `None` for any other name, and for one that is known as it is.
+pub fn codeg_tool_name(kind: AgentType, title: &str) -> Option<String> {
+    static PARTS: OnceLock<Regex> = OnceLock::new();
+    let parts = PARTS.get_or_init(|| {
+        let mut tools: Vec<&str> = COMPANION_AGENT_TOOLS.to_vec();
+        tools.extend(COMPANION_SUFFIXES.iter().map(|(tool, _)| *tool));
+        let tools = tools.join("|");
+        let server = r"(?:a\d+_)?codeg(?:[-_]mcp)?|editor_codeg_mcp_[0-9a-f]{8}";
+        Regex::new(&format!(
+            r"(?ix)^(?:
+                (?:mcp_{{1,2}})? (?:{server}) [^a-z0-9]+ (?<named>{tools}) (?: :\s.* | \(.* )?
+                | (?<shown>{tools}) \s\((?:{server})\ MCP\ Server\)
+                | (?<bare>{tools}) \(.*
+            )$"
+        ))
+        .expect("codeg tool title regex")
+    });
+    let title = title.trim();
+    // What follows the name can be of any length, over several lines.
+    let line = title.lines().next()?;
+    let found = parts.captures(line)?;
+    let tool = found
+        .name("named")
+        .or_else(|| found.name("shown"))
+        .or_else(|| found.name("bare").filter(|_| kind == AgentType::Gemini))?;
+    let tool = tool.as_str().to_ascii_lowercase();
+    let is_known = companion_suffix(&canonicalize_tool_name(strip_quotes(title))).is_some();
+    (!is_known).then(|| format!("mcp__codeg-mcp__{tool}"))
+}
+
 fn companion_suffix(canonical: &str) -> Option<&'static str> {
+    if COMPANION_AGENT_TOOLS
+        .iter()
+        .any(|tool| is_own_agent_tool(canonical, tool))
+    {
+        return Some(OWN_AGENT_TOOL);
+    }
     COMPANION_SUFFIXES
         .iter()
         .find(|(suffix, _)| {
@@ -1052,6 +1133,93 @@ mod tests {
         }
         // An unknown tool on Codeg's own server is still Codeg's.
         assert_eq!(by_name("mcp__codeg-mcp__something_new"), C::Codeg);
+    }
+
+    /// Codex has a `list_agents` of its own, Cursor a `stop_agent`, and any
+    /// server may have either.
+    #[test]
+    fn the_agent_tools_are_codegs_behind_its_server_only() {
+        for tool in COMPANION_AGENT_TOOLS {
+            for spelling in [
+                format!("mcp__codeg-mcp__{tool}"),
+                format!("mcp__codeg_mcp__{tool}"),
+                format!("mcp_codeg-mcp_{tool}"),
+                format!("codeg-mcp/{tool}"),
+                format!("codeg-mcp: {tool}"),
+                format!("codeg-mcp_{tool}"),
+                format!("codeg-mcp__{tool}"),
+                format!("codeg.{tool}"),
+                format!("mcp.codeg-mcp.{tool}"),
+                format!("Run mcp_codeg-mcp_{tool}"),
+            ] {
+                assert_eq!(by_name(&spelling), C::Codeg, "{spelling:?}");
+                assert!(is_own_agent_tool(&spelling, tool), "{spelling:?}");
+            }
+            for spelling in [
+                (*tool).to_owned(),
+                format!("functions.{tool}"),
+                format!("mcp__crew__{tool}"),
+                format!("mcp__mycodeg__{tool}"),
+                format!("mcp__other-codeg__{tool}"),
+                format!("other_codeg-mcp__{tool}"),
+                format!("mcp__codegen__{tool}"),
+                format!("codegen_{tool}"),
+                format!("codeg-other/{tool}"),
+                format!("mcp__codeg-other__{tool}"),
+                format!("mcp__other-mcp-codeg-mcp__{tool}"),
+                format!("codeg-mcp__x{tool}"),
+            ] {
+                assert!(!is_own_agent_tool(&spelling, tool), "{spelling:?}");
+                if !spelling.starts_with("codeg-mcp") {
+                    assert_ne!(by_name(&spelling), C::Codeg, "{spelling:?}");
+                }
+            }
+            let cursors = json!({"providerIdentifier": "codeg-other", "toolName": tool});
+            assert_eq!(by_input("custom", cursors), C::Mcp);
+            let groks = format!("codeg-other__{tool}");
+            assert_eq!(canonical_tool(AgentType::Grok, &groks, None), C::Mcp);
+            // Kiro leaves the server out.
+            assert_eq!(canonical_tool(AgentType::Kiro, tool, None), C::Codeg);
+        }
+    }
+
+    /// Hosts' own spellings, as their calls were seen to carry them.
+    #[test]
+    fn a_codeg_tool_is_known_in_a_hosts_own_spelling() {
+        let by = |kind: AgentType, title: &str| codeg_tool_name(kind, title);
+        let start = Some("mcp__codeg-mcp__start_agent".to_owned());
+        for (kind, title) in [
+            (AgentType::DeepSeek, "mcp__a1_codeg-mcp__start_agent"),
+            (AgentType::DeepSeek, "mcp__a12_codeg-mcp__start_agent"),
+            (AgentType::Hermes, "mcp__editor_codeg_mcp_a45ed086__start_agent"),
+            (AgentType::Hermes, "mcp__editor_codeg_mcp_a45ed086__start_agent: ui"),
+            (AgentType::Cline, "codeg-mcp__start_agent: {\"name\":\"ui\"}"),
+            (AgentType::OpenClaw, "codeg-mcp__start_agent: name: ui, task: a (b)\nc"),
+            (AgentType::Gemini, "start_agent(name: ui, task: build: all)"),
+            (AgentType::Gemini, "start_agent (codeg-mcp MCP Server)"),
+        ] {
+            assert_eq!(by(kind, title), start, "{title}");
+        }
+        let asks = by(AgentType::Gemini, "ask_user_question (codeg-mcp MCP Server)");
+        let asks = asks.expect("one of codeg's");
+        assert_eq!(by_name(&asks), C::Question);
+
+        for (kind, title) in [
+            // Known as they are.
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__start_agent"),
+            (AgentType::Copilot, "codeg-mcp-start_agent"),
+            (AgentType::Kiro, "start_agent"),
+            (AgentType::DeepSeek, "mcp__a1_codeg-mcp__get_session_info"),
+            // Another server's, an agent's own, or no call at all.
+            (AgentType::DeepSeek, "mcp__a1_crew__start_agent"),
+            (AgentType::Hermes, "mcp__editor_crew_a45ed086__start_agent: ui"),
+            (AgentType::Gemini, "start_agent (crew MCP Server)"),
+            (AgentType::Copilot, "list_agents"),
+            (AgentType::ClaudeCode, "start_agent(name: ui)"),
+            (AgentType::Cline, "echo codeg-mcp__start_agent: ui"),
+        ] {
+            assert_eq!(by(kind, title), None, "{title}");
+        }
     }
 
     #[test]

@@ -3,8 +3,9 @@
 //! only here. The agents are FakeDrivers, or over ACP the scripted processes of
 //! [`acp`]. What is looked at before a message is in [`before`], what clients
 //! ask for in [`commands`], what goes to another agent in [`another_agent`],
-//! what is known of a message whose answer got lost in [`delivery`], and what
-//! goes on by itself after a restart in [`after_restart`].
+//! what goes along whole to another folder in [`keep_all`], what is known of a
+//! message whose answer got lost in [`delivery`], and what goes on by itself after
+//! a restart in [`after_restart`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -40,6 +41,7 @@ mod another_agent;
 mod before;
 mod commands;
 mod delivery;
+mod keep_all;
 
 const SESSION: &str = "5d0f4c1e-0000-4000-8000-0000000000a1";
 /// The native session a move opens afresh, and one opened after that.
@@ -61,6 +63,24 @@ fn text(text: &str) -> Vec<PromptInputBlock> {
 /// Long enough for whatever would still happen.
 async fn calm() {
     tokio::time::sleep(Duration::from_millis(60)).await;
+}
+
+#[tokio::test]
+async fn what_comes_too_late_is_still_heard() {
+    let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let late = || {
+        let tell = tell.clone();
+        move |said: &str| tell.send(said.to_owned()).unwrap()
+    };
+    let soon = within(Duration::from_secs(60), tokio::spawn(async { "soon" }), late()).await;
+    assert_eq!(soon, Some("soon"));
+
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    let asking = tokio::spawn(async move { answered.await.unwrap() });
+    assert_eq!(within(Duration::from_millis(5), asking, late()).await, None);
+    answer.send("later").unwrap();
+    assert_eq!(told.recv().await.as_deref(), Some("later"));
+    assert!(told.try_recv().is_err(), "what came in time isn't told again");
 }
 
 /// The variable that names the folder of an agent hosted natively here.
@@ -1480,4 +1500,46 @@ fn a_codex_account_its_file_routes_is_on_that_provider() {
     let pick = "model_provider=\"codeg-openai\"";
     account.args.extend(["-c".to_owned(), pick.to_owned()]);
     assert_eq!(session_provider(&account).as_deref(), Some("codeg-openai"));
+}
+
+/// An agent another one starts is let do as much without asking as the user lets
+/// that one, as far as they picked it (`acp::collab`).
+#[tokio::test]
+async fn an_agent_started_by_another_may_do_no_more_than_that_one() {
+    use AgentType::{CodeBuddy, Codex, Cursor, Pi};
+
+    let rig = Rig::new().await;
+    rig.manager.install_moves(Arc::clone(&rig.moves));
+    let parent = rig.saved(&rig.here(), SESSION).await;
+    let cases = [
+        // The parent's mode, whether the user picked it, what each starts in.
+        ("bypassPermissions", true, Some("full-access"), Some("bypassPermissions")),
+        ("bypassPermissions", false, None, None),
+        ("acceptEdits", true, Some("read-only"), Some("acceptEdits")),
+        ("default", true, None, None),
+    ];
+    for (mode, picked, codex, code_buddy) in cases {
+        let selection = crate::models::ConversationSelection {
+            mode_id: Some(mode.to_owned()),
+            picked_mode: picked.then(|| mode.to_owned()),
+            ..Default::default()
+        };
+        conversation_service::set_selector_state(&rig.db.conn, parent, &selection)
+            .await
+            .unwrap();
+        for (kind, starts_in) in [(Codex, codex), (CodeBuddy, code_buddy), (Pi, None)] {
+            let like = switch::mode_like(&rig.manager, parent, kind, false).await;
+            assert_eq!(like.as_deref(), starts_in, "{kind:?} as {mode}");
+        }
+        // The one that asks nothing is followed by those without a mode for it
+        // too: Codeg allows what they ask about.
+        let all = picked && mode == "bypassPermissions";
+        for (kind, unasked) in [(Codex, false), (Pi, all), (Cursor, all)] {
+            let allowed = switch::may_do_all(&rig.manager, parent, kind).await;
+            assert_eq!(allowed, unasked, "{kind:?} as {mode}");
+        }
+    }
+    // Before a later turn, one that took after it asks again too.
+    let again = switch::mode_like(&rig.manager, parent, Codex, true).await;
+    assert_eq!(again.as_deref(), Some("read-only"));
 }

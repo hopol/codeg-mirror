@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from harness import PROGRAM, alive, brief, processes, until
-from host_os import KILL, PACE, WINDOWS, runs
+from host_os import KILL, MACOS, PACE, WINDOWS, runs
 
 
 def item_id(item):
@@ -171,11 +171,12 @@ def goes_on_in(r, conv, session, what):
     r.check(there, what, [session, r.session_of(conv)])
 
 
-def turns_of(r):
-    """The messages of each request the model had, by the request's number."""
+def turns_of(r, what="turns"):
+    """The messages of each request the model had, by the request's number; or
+    the `results` of the tools in it (Anthropic's format alone)."""
     with open(r.root / "logs/llm.jsonl.turns", encoding="utf-8") as log:
         # The last one may be half written.
-        return {x["n"]: x["turns"] for x in (json.loads(line) for line in log if line.endswith("\n"))}
+        return {x["n"]: x.get(what, []) for x in (json.loads(line) for line in log if line.endswith("\n"))}
 
 
 def holds(r, word, own, missed=()):
@@ -269,18 +270,23 @@ def accounts(r):
         return zcode_settings(r, conv, c)
     if r.agent == "codex":
         c = shared_history(r, conv, c)
+        cannot_read(r)
+        built_in(r)
 
     other = elsewhere(r)
     codex = r.agent == "codex"
     where = "at another address" if codex else "on another login"
     session = r.session_of(conv)
     move(r, conv, other, c)
-    # What each agent has said by now, and what of it that session has.
+    # What each agent has said by now.
     said = ["one", *([] if r.agent == "pi" else ["elsewhere", "home"]), *(["two", "three"] if codex else [])]
-    own = [word for word in said if not (codex and word == "elsewhere")]
     reaches(r, c, conv, "four", "sk-two", f"it goes on {where}")
-    holds(r, "four", [], said)
-    r.check(r.session_of(conv) != session, "in a session of its own", session)
+    # Codex's sources are in one folder, whatever their address.
+    holds(r, "four", *(said, []) if codex else ([], said))
+    if codex:
+        goes_on_in(r, conv, session, "in the same session")
+    else:
+        r.check(until(lambda: r.session_of(conv) != session, 5), "in a session of its own", session)
     n = len(r.snap(c)["turns"])
     r.check(n >= 2, f"with its earlier turns shown ({n})")
 
@@ -298,7 +304,7 @@ def accounts(r):
 
     move(r, conv, r.source, c)
     reaches(r, c, conv, "five", "sk-one", "and back on the first one")
-    holds(r, "five", own, ["four"])
+    holds(r, "five", *([*said, "four"], []) if codex else (said, ["four"]))
     goes_on_in(r, conv, session, "in the session it had there")
     if codex:
         usage_limit(r, conv, c, other)
@@ -308,8 +314,10 @@ def begins_to_sign_in(r):
     """The sign-in of a login in a folder Codeg makes gets as far as it can
     here: Codex to asking OpenAI, which it can't reach, and Pi to asking which
     provider, in the terminal."""
-    id = r.must("source_add_login", {"input": {"kind": r.agent, "accountMode": "separate_folder"}})["id"]
-    r.must("agent_auth_start", {"instance": id})
+    added = r.must("source_add_login", {"input": {"kind": r.agent, "accountMode": "separate_folder"}})
+    id = added["id"]
+    listed = lambda: [x["id"] for x in r.must("sources_list", {"kind": r.agent})[0].get("signing_in", [])]
+    r.check(id in listed(), "a sign-in has a line in the list", listed())
 
     def flow(*phases):
         now = r.must("agent_auth_flow", {"instance": id}) or {}
@@ -323,24 +331,119 @@ def begins_to_sign_in(r):
         begun = until(lambda: flow("waiting", "failed"), 90) or {}
         started = begun and "could not start" not in (begun.get("error") or "")
         r.check(started, "a sign-in starts the agent in the login's own folder", begun)
-    r.must("source_add_cancel", {"id": id})
+    r.must("agent_auth_cancel", {"instance": id, "flow": added["flow"]["id"]})
     folder = r.root / "data/agent-homes" / id
-    r.check(not folder.exists(), "  and given up it leaves no folder", folder)
+    r.check(until(lambda: not folder.exists() and id not in listed(), 20), "  and given up it leaves nothing", listed())
+    # Nor does what ran there write it again.
+    time.sleep(3)
+    r.check(not folder.exists(), "  for good", [str(x) for x in folder.rglob("*")][:9])
 
 
 def another_key(r, conv, c):
-    """Another provider in the same folder: the same session, whole. Codex
-    ties a thread to its provider, so there each has one of its own."""
-    session, codex = r.session_of(conv), r.agent == "codex"
+    """Another provider in the same folder: the same session, whole. Codex ties a
+    thread to its provider's id, which Codeg then gives the other one."""
+    session = r.session_of(conv)
     second = r.add_provider("second", "sk-two")
     move(r, conv, second, c)
     reaches(r, c, conv, "elsewhere", "sk-two", "it goes on with another provider's key")
-    holds(r, "elsewhere", *([], ["one"]) if codex else (["one"], []))
+    holds(r, "elsewhere", ["one"])
     move(r, conv, r.source, c)
     reaches(r, c, conv, "home", "sk-one", "and back with the first one")
-    holds(r, "home", *(["one"], ["elsewhere"]) if codex else (["one", "elsewhere"], []))
+    holds(r, "home", ["one", "elsewhere"])
     goes_on_in(r, conv, session, "in the session it began in")
     r.must("source_remove", {"id": second, "signOut": False})
+
+
+def cannot_read(r):
+    """Another provider can't read what the session holds, which only its answer
+    says. The conversation starts over there by itself; from then on nothing is
+    tried again, and each of them has the session it had."""
+    other = r.add_provider("Picky", "sk-two")
+    conv = r.new()
+    c, _ = r.connect(conv)
+    r.turn(c, conv, "SAY early\nSEALED sk-two", "a session another provider can't read")
+    first, mark = r.session_of(conv), len(r.llm_log())
+    move(r, conv, other, c)
+    goes_on_in(r, conv, first, "it is tried there")
+    reaches(r, c, conv, "late", "sk-two", "refused, the message is answered all the same")
+    holds_told(r, "late", ["early"])
+    second = r.session_of(conv)
+    r.check(second != first, "in a new session", second)
+    # What the page says of it: that it went there with the session it had, and that
+    # this couldn't be read there.
+    said = lambda items: [[x["from_instance"], x["to_instance"], x["reason"], x["method"]]
+                          for x in items if x["type"] == "segment_boundary"]
+    wants = [[r.source, other, "manual", "resume_in_group"], [other, other, "history_refused", "fresh_with_handoff"]]
+    shown = said(r.items(c, "segment_boundary"))
+    r.check(shown == wants, "and the page says so", shown)
+    saved = lambda: said(r.must("conversation_history_transcript", {"conversationId": conv}).get("items") or [])
+    r.check(until(lambda: saved() == wants, 10), "  also once it is opened again", saved())
+    for n, (to, key, session, missed) in enumerate([
+        (r.source, "sk-one", first, "late"),
+        (other, "sk-two", second, "back0"),
+        (r.source, "sk-one", first, "back1"),
+    ]):
+        move(r, conv, to, c)
+        reaches(r, c, conv, f"back{n}", key, f"and once more on {to}")
+        goes_on_in(r, conv, session, "  in the session it had there")
+        holds_told(r, f"back{n}", [missed])
+    tried = [x for x in r.asked_since(mark) if x["key"] == "sk-two" and x["arg"] == "late"]
+    r.check(len(tried) == 2, "it was refused once", tried)
+    twos = [x for x in r.asked_since(mark) if x["key"] == "sk-two"]
+    r.check(len(twos) == 3, "and never tried again", twos)
+    r.must("acp_disconnect", {"connectionId": c})
+    r.must("source_remove", {"id": other, "signOut": False})
+
+
+def holds_told(r, word, missed):
+    """The message `SAY <word>` came behind a record of exactly the messages
+    `missed`."""
+    given = turns_of(r)[r.llm_log(word)[-1]["n"]]
+    last = next(text for role, text in reversed(given) if role == "user" and f"SAY {word}" in text)
+    record, _, _ = last.rpartition(RECORD_ENDS)
+    told = [line[len("User: SAY "):] for line in record.splitlines() if line.startswith("User: SAY ")]
+    r.check(told == list(missed), f"  told of {missed}", told)
+
+
+def built_in(r):
+    """Codex's own settings run on its built-in provider, with a key as a login has
+    its tokens: a thread of theirs goes on at a provider of Codeg's, on that one's key,
+    and one of that provider's on them. No key is written anywhere."""
+    home = r.home / ".codex"
+    settings, login = home / "config.toml", home / "auth.json"
+    before = settings.read_text() if settings.exists() else None
+    settings.write_text(f'model = "fake-1"\nopenai_base_url = "http://127.0.0.1:{r.llm}/v1"\n')
+    login.write_text(json.dumps({"OPENAI_API_KEY": "sk-own"}))
+    signed_in = login.read_text()
+    try:
+        r.must("source_add_found", {"kind": "codex", "which": "own"})
+        # The files were written behind Codeg's back.
+        r.must("agent_readiness_refresh", {"instance": "codex"})
+        r.wait_ready("codex")
+        for on, to, keys in (("codex", r.source, ("sk-own", "sk-one")), (r.source, "codex", ("sk-one", "sk-own"))):
+            conv = r.new(agentInstance=on)
+            c, _ = r.connect(conv)
+            word = "own" if on == "codex" else "lent"
+            reaches(r, c, conv, word, keys[0], f"a conversation on {on}")
+            session = r.session_of(conv)
+            move(r, conv, to, c)
+            reaches(r, c, conv, f"{word}2", keys[1], f"  goes on on {to}")
+            holds(r, f"{word}2", [word])
+            goes_on_in(r, conv, session, "  in the same session")
+            c = r.reopen(conv, c)
+            reaches(r, c, conv, f"{word}3", keys[1], "  also once it is opened again")
+            move(r, conv, on, c)
+            reaches(r, c, conv, f"{word}4", keys[0], "  and back")
+            holds(r, f"{word}4", [word, f"{word}2", f"{word}3"])
+            r.must("acp_disconnect", {"connectionId": c})
+        r.check(login.read_text() == signed_in, "the login is as it was")
+        # That the folder is trusted is the user's own word.
+        now = settings.read_text()
+        r.check("sk-" not in now and "model_provider" not in now, "and no provider got into the settings", now)
+    finally:
+        r.must("source_remove", {"id": "codex", "signOut": False})
+        login.unlink(missing_ok=True)
+        settings.write_text(before) if before is not None else settings.unlink()
 
 
 def opencode_settings(r, conv, c):
@@ -446,7 +549,6 @@ def trouble(r):
             agents_agent_asks,
             agent_comes_back,
             command_comes_back,
-            hands_over,
             deleted,
             refused_resume,
             refused_folder,
@@ -461,7 +563,6 @@ def trouble(r):
             agent_comes_back,
             agent_stopped,
             command_comes_back,
-            hands_over,
             deleted,
             limit_resets,
             refused_resume,
@@ -478,7 +579,6 @@ def trouble(r):
             command_comes_back,
             agents_command,
             agent_waits,
-            hands_over,
             deleted,
             limit_resets,
             refused_resume,
@@ -500,7 +600,6 @@ def trouble(r):
             command_comes_back,
             said_meanwhile,
             refused_resume,
-            hands_over,
             deleted,
             rewound,
             forked,
@@ -538,7 +637,8 @@ def freeze_and_stop(r, c, conv, what, secs=45):
     r.signal(old, signal.SIGSTOP)
     t = time.time()
     r.must("acp_cancel", {"connectionId": c})
-    end = r.settled(c, n, secs)
+    # The turn ends once a new process is up: on CI's Macs that alone took 37 s.
+    end = r.settled(c, n, secs * 2 if MACOS else secs)
     r.check(end and end["stop_reason"] == "cancelled", f"{what} ({time.time() - t:.1f}s)", end)
     return old
 
@@ -854,37 +954,6 @@ def agent_stopped(r):
     over = len(turns) == told and all(t.get("stop_reason") for t in turns)
     r.check(over, "which starts no work", turns)
     r.turn(c, conv, "SAY goes on", "and the conversation goes on")
-    r.must("acp_disconnect", {"connectionId": c})
-
-
-def hands_over(r):
-    """Work given to another agent with Codeg's own tool: its call says where
-    it is done and until when, and Codex asks nothing in Full Access."""
-    r.must("set_delegation_settings", {"settings": {"enabled": True, "depth_limit": 2}})
-    conv = r.new()
-    c, _ = r.connect(conv)
-    asks = r.agent != "codex"
-    if not asks:
-        r.must("acp_set_config_option", {"connectionId": c, "configId": "mode", "valueId": "full-access"})
-    r.turn(c, conv, "HELP SLOW 20", "a turn gives another agent work", 40, answering=asks)
-    told = lambda: (r.items(c, "delegation") or [{}])[-1]
-    row = until(lambda: told().get("child_connection_id") and told(), 20) or {}
-    if not r.check(row.get("status") == "in_progress", "its call leads there", [brief(i) for i in r.snap(c)["items"]]):
-        return
-    behind = lambda: [(w["kind"], w["name"]) for w in r.row(conv).get("background_work") or []]
-    r.check(until(lambda: behind() == [("agent", "SLOW 20")], 3), "its conversation waits for it", r.row(conv))
-    child = row["child_connection_id"]
-    words = until(lambda: "w3 " in json.dumps(r.items(child, "assistant_text")), 20)
-    r.check(words, "where the work can be followed", [brief(i) for i in r.snap(child)["items"]])
-    asked = [b.get("text") for i in r.items(child, "user_message") for b in i["content"]]
-    r.check(asked == ["SLOW 20"], "what it was asked shows as it was written", asked)
-    ended = until(lambda: told().get("status") == "completed", 30)
-    r.check(ended, "the call ends with the work", told())
-    # A little later: an agent may go on by itself then.
-    r.check(until(lambda: not behind(), 15), "and nothing is waited for", r.row(conv))
-    saved = r.must("conversation_history_transcript", {"conversationId": conv})
-    rows = lambda items: [(item_id(i), i["status"]) for i in items if i["type"] == "delegation"]
-    r.check(rows(saved["items"]) == rows([told()]), "history shows the same", rows(saved["items"]))
     r.must("acp_disconnect", {"connectionId": c})
 
 
@@ -1569,7 +1638,13 @@ def used_up(r):
     """The card offers the other sources, and the turn goes on with one."""
     conv, c, stop = runs_out(r, "mine")
     r.check(stop["instance"] == r.source and stop["reason"] == "usage_limit", "the card says what is used up", stop)
-    offers = [x["instance"] for x in stop.get("offers") or []]
+
+    def offered():
+        return [x["instance"] for x in (r.stop(conv) or {}).get("offers") or []]
+
+    # One that has to be started to say which models it has may come later.
+    until(lambda: r.third in offered(), 90)
+    offers = offered()
     others = offers[:1] == [r.second] and r.third in offers and r.source not in offers
     r.check(others, "and offers the others, the one used without asking first", offers)
     r.check(not r.snap(c)["turns"][-1].get("stop_reason"), "while the turn stays open", r.snap(c)["turns"][-1:])

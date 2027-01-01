@@ -294,8 +294,9 @@ pub async fn acp_disconnect(
             .await
             .map(Some)
     } else {
+        // A client's way to open the conversation anew: what it started goes on.
         manager
-            .disconnect(&params.connection_id)
+            .let_go(&params.connection_id)
             .await
             .map(|()| None)
     };
@@ -703,7 +704,7 @@ pub async fn acp_cancel(
     }
     let manager = &state.connection_manager;
     manager
-        .cancel(&state.db.conn, &params.connection_id)
+        .user_cancels(&state.db.conn, &params.connection_id)
         .await
         .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
     Ok(Json(()))
@@ -1275,62 +1276,6 @@ pub async fn acp_update_deepseek_provider_routes(
 ) -> Result<Json<()>, AppCommandError> {
     let emitter = state.emitter.clone();
     deepseek_settings_commands::update_deepseek_provider_routes_core(params.routes, &emitter)
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(()))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AcpAntigravityLoginStartParams {
-    pub method_id: String,
-}
-
-pub async fn acp_antigravity_login_start(
-    Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<AcpAntigravityLoginStartParams>,
-) -> Result<Json<crate::acp::antigravity_login::AntigravityLoginStart>, AppCommandError> {
-    let result = acp_commands::acp_antigravity_login_start_core(&state.db, params.method_id)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(result))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AcpAntigravityLoginFinishParams {
-    pub handle: String,
-    pub redirect: String,
-}
-
-pub async fn acp_antigravity_login_finish(
-    Json(params): Json<AcpAntigravityLoginFinishParams>,
-) -> Result<Json<crate::acp::antigravity_login::AntigravityLoginOutcome>, AppCommandError> {
-    let result = acp_commands::acp_antigravity_login_finish_core(params.handle, params.redirect)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(result))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AcpAntigravityLoginCancelParams {
-    pub handle: String,
-}
-
-pub async fn acp_antigravity_login_cancel(
-    Json(params): Json<AcpAntigravityLoginCancelParams>,
-) -> Result<Json<()>, AppCommandError> {
-    acp_commands::acp_antigravity_login_cancel_core(params.handle)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(()))
-}
-
-pub async fn acp_antigravity_sign_out(
-    Extension(state): Extension<Arc<AppState>>,
-) -> Result<Json<()>, AppCommandError> {
-    acp_commands::acp_antigravity_sign_out_core(&state.db, &state.connection_manager)
-        .await
         .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
     Ok(Json(()))
 }
@@ -1982,7 +1927,7 @@ mod tests {
         let crate::acp::types::PromptInputBlock::Text { text } = &blocks[1] else {
             panic!("expected a routing text block");
         };
-        assert!(text.contains(r#"{"agentType":"antigravity"}"#));
+        assert!(text.contains(r#"{"agent_type":"antigravity"}"#));
         assert!(!text.contains("codex"));
     }
 }

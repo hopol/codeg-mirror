@@ -40,6 +40,10 @@
 //! 4. A closing `session.patch` names the conversation's current session and
 //!    instance.
 //!
+//! A message that says it is one between agents (`UserMessageSource::Collab`,
+//! by the frame in it) is shown as that when the database knows of its
+//! delivery, else as the user's ([`doubt_deliveries`]).
+//!
 //! # Where each segment is read
 //!
 //! A segment with a recorded store (`SegmentStore`, written by the move
@@ -108,14 +112,14 @@ use codeg_history::segments::{
     SegmentStore, Stretch,
 };
 use codeg_protocol::agent::{
-    AgentEvent, AgentInstanceId, AnswerOrigin, IntentAction, IntentScope, Item, ItemBody, ItemId,
-    ItemStatus, NoticeCode, NoticeSeverity, OlderCursor, OptionIntent, RequestId, ResolvedLaunch,
-    SessionPatch, ToolApproval, TranscriptItems, TranscriptPage, TranscriptSnapshot, TurnId,
-    TRANSCRIPT_TAIL_TURNS,
+    AgentEvent, AgentInstanceId, Item, ItemBody, ItemId, ItemStatus, NoticeCode, NoticeSeverity,
+    OlderCursor, ResolvedLaunch, SessionPatch, TranscriptItems, TranscriptPage,
+    TranscriptSnapshot, TurnId, UserMessageSource, TRANSCRIPT_TAIL_TURNS,
 };
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
 use crate::acp::delegation_shape::is_delegation_invocation;
+use crate::acp::items::recorded_approval;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::session_state::{StaleCursor, Transcript};
 use crate::acp::types::ToolApprovalInfo;
@@ -127,7 +131,9 @@ use crate::commands::conversation_ops::{
 };
 use crate::db::entities::conversation_instance_move::{self, MoveStatus};
 use crate::db::error::DbError;
-use crate::db::service::{agent_setting_service, conversation_service, tool_approval_service};
+use crate::db::service::{
+    agent_setting_service, collab_service, conversation_service, tool_approval_service,
+};
 use crate::db::AppDatabase;
 use crate::driver::shell::{HistoryAt, HistorySource, LiveSession};
 use crate::models::agent::AgentType;
@@ -330,7 +336,9 @@ async fn from_session<T: Send + 'static>(
             session_id,
         )));
     };
-    let events = blocking(move || read_session(agent_type, &env, &session_id, instance)).await??;
+    let mut events =
+        blocking(move || read_session(agent_type, &env, &session_id, instance)).await??;
+    doubt_deliveries(&db.conn, None, events.iter_mut().collect()).await;
     blocking(move || take(replay(events))).await
 }
 
@@ -378,7 +386,9 @@ pub(crate) async fn saved_transcript(
         .await
         .map_err(AppCommandError::from)?;
     let reads = segment_reads(db, data_dir, &moves, CurrentSegment::of_row(&summary)).await;
-    let read = blocking(move || read_segments(reads, None)).await??;
+    let mut read = blocking(move || read_segments(reads, None)).await??;
+    let events = read.segments.iter_mut().flat_map(|(_, events)| events).collect();
+    doubt_deliveries(&db.conn, Some(conversation_id), events).await;
     let in_part = read.unreadable;
     blocking(move || {
         let events = stitch(read.segments);
@@ -573,6 +583,7 @@ async fn conversation_events(
         .map_or(0, |(segment, _)| opening_seq(&segment.label));
 
     let mut events = stitch(read.segments);
+    doubt_deliveries(conn, Some(conversation_id), events.iter_mut().collect()).await;
     let children = conversation_service::list_children(conn, conversation_id)
         .await
         .unwrap_or_default();
@@ -586,6 +597,53 @@ async fn conversation_events(
         current,
         resolved_external_id: read.resolved_external_id,
     })
+}
+
+/// Of the messages between agents in `events`, make those the user's that name
+/// a delivery which never was: whoever wrote one only copied the frame. When
+/// that can't be asked, all of them stay what they say.
+async fn doubt_deliveries(
+    conn: &DatabaseConnection,
+    conversation_id: Option<i32>,
+    events: Vec<&mut AgentEvent>,
+) {
+    let mut told: Vec<(String, &mut ItemBody)> = Vec::new();
+    for event in events {
+        let AgentEvent::ItemUpsert { item } = event else {
+            continue;
+        };
+        let named = match &item.body {
+            ItemBody::UserMessage {
+                source: UserMessageSource::Collab,
+                op_id: Some(delivery_id),
+                ..
+            } => delivery_id.clone(),
+            _ => continue,
+        };
+        told.push((named, &mut item.body));
+    }
+    let ids: Vec<String> = told.iter().map(|(id, _)| id.clone()).collect();
+    let known = match collab_service::known_deliveries(conn, &ids).await {
+        Ok(known) => known,
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::commands::history_transcript",
+                conversation_id,
+                %error,
+                "whether its messages came from agents was not looked up"
+            );
+            return;
+        }
+    };
+    for (id, body) in told {
+        let ItemBody::UserMessage { source, op_id, .. } = body else {
+            continue;
+        };
+        if !known.contains(&id) {
+            *source = UserMessageSource::Prompt;
+            *op_id = None;
+        }
+    }
 }
 
 /// The parsed turns of `conversation_id`, segment after segment, which hold
@@ -1224,41 +1282,9 @@ fn attach_approvals(events: &mut [AgentEvent], approvals: &[ToolApprovalInfo]) {
         }
         let record = native_call_id(call).and_then(|native| by_call.get(native).copied());
         if let Some(record) = record {
-            call.approval = Some(tool_approval(record));
+            call.approval = Some(recorded_approval(record));
         }
     }
-}
-
-/// An approval record as the call's answered approval. The record keeps no
-/// request id or option id: the request id is `approval:<tool call id>`.
-fn tool_approval(record: &ToolApprovalInfo) -> ToolApproval {
-    ToolApproval {
-        request_id: RequestId::new(format!("approval:{}", record.tool_call_id)),
-        option_id: None,
-        label: Some(record.option_name.clone()).filter(|label| !label.is_empty()),
-        intent: option_intent(&record.option_kind),
-        origin: Some(answer_origin(&record.origin)),
-        at: Some(record.decided_at),
-    }
-}
-
-/// An ACP option kind (`allow_once`, `reject_always`, …) as an intent.
-fn option_intent(kind: &str) -> Option<OptionIntent> {
-    let (action, scope) = match kind {
-        "allow_once" => (IntentAction::Allow, IntentScope::Once),
-        "allow_always" => (IntentAction::Allow, IntentScope::Always),
-        "reject_once" => (IntentAction::Reject, IntentScope::Once),
-        "reject_always" => (IntentAction::Reject, IntentScope::Always),
-        _ => return None,
-    };
-    Some(OptionIntent { action, scope })
-}
-
-/// A record's origin kind as the contract's origin; one whose details the
-/// record doesn't keep (a CLI run's id, an assistant's, an extension's) is
-/// `other`.
-fn answer_origin(kind: &str) -> AnswerOrigin {
-    serde_json::from_value(serde_json::json!({ "type": kind })).unwrap_or(AnswerOrigin::Other)
 }
 
 #[cfg(feature = "tauri-runtime")]

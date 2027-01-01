@@ -46,6 +46,7 @@
     "resumes_after_background_work": false,
     "out_of_turn_activity": true
   },
+  "tool_call_limit": { "secs": 86400 },
   "settings_sections": [
     "sources",
     "defaults",
@@ -81,5 +82,6 @@
       "model_scoped": true
     }
   ],
-  "login_files": ["auth.json"]
+  "login_files": ["auth.json"],
+  "session_copy": true
 }

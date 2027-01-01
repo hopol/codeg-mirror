@@ -302,6 +302,55 @@ fn a_vendors_key_goes_in_variables_of_its_own() {
 }
 
 #[test]
+fn what_a_login_command_is_and_what_signs_out_are_told() {
+    let kinds = |of: fn(&AgentRecord) -> bool| -> Vec<AgentType> {
+        all().iter().filter(|record| of(record)).map(|record| record.kind).collect()
+    };
+    let whole = kinds(|record| record.login.as_ref().is_some_and(|login| login.whole_app));
+    for kind in [
+        AgentType::Gemini,
+        AgentType::OpenClaw,
+        AgentType::Hermes,
+        AgentType::CodeBuddy,
+        AgentType::DeepSeek,
+    ] {
+        assert!(whole.contains(&kind), "{kind:?}");
+    }
+    assert_eq!(whole.len(), 5);
+    let without_command = kinds(|record| !record.sign_out_files.is_empty());
+    assert_eq!(without_command.len(), 5, "{without_command:?}");
+    for record in all() {
+        // Only files that are listed as the sign-in's, never one with a
+        // provider's keys or settings in it.
+        for file in &record.sign_out_files {
+            assert!(record.secret_files.contains(file), "{:?}: {file}", record.kind);
+            assert!(!file.ends_with(".env") && !file.ends_with("config.json"), "{file}");
+        }
+        let pattern = record.login.as_ref().and_then(|login| login.code_pattern.as_deref());
+        if let Some(pattern) = pattern {
+            Regex::new(pattern).unwrap_or_else(|error| panic!("{:?}: {error}", record.kind));
+        }
+    }
+    let root = |kind, home| kind_record(kind).sign_in_root(std::path::Path::new(home));
+    assert_eq!(root(AgentType::Gemini, "/work/a/.gemini").to_str(), Some("/work/a"));
+    // A folder the user chose may be called like one of the agent's own.
+    let kimi = "/work/.kimi-code/credentials";
+    assert_eq!(root(AgentType::KimiCode, kimi).to_str(), Some(kimi));
+    assert_eq!(root(AgentType::Codex, "/work/.codex").to_str(), Some("/work/.codex"));
+    assert_eq!(root(AgentType::Qoder, "/work/.qoder").to_str(), Some("/work/.qoder"));
+    assert_eq!(
+        kinds(|record| record.session_copy).len(),
+        3,
+        "Claude Code, Codex and Pi"
+    );
+    assert_eq!(
+        kinds(|record| record.login_beside_settings).len(),
+        2,
+        "Claude Code and Codex"
+    );
+}
+
+#[test]
 fn only_claude_and_codex_sign_out_by_a_command() {
     for record in all() {
         let logout = record.login.as_ref().map(|login| login.logout_args.clone());
@@ -325,6 +374,9 @@ fn contract_interaction(method: SignInMethod) -> SignInInteraction {
         SignInMethod::PasteCode => SignInInteraction::PasteCode { url },
         SignInMethod::Terminal => SignInInteraction::Terminal {
             command: "agent login".to_string(),
+            url: None,
+            user_code: None,
+            asks: false,
         },
     }
 }
@@ -982,5 +1034,40 @@ fn a_mode_is_listed_once_and_nothing_leads_into_planning() {
             // Copilot's modes are the protocol's addresses.
             assert!(!given.ends_with("plan"), "{:?}", record.kind);
         }
+    }
+}
+
+#[test]
+fn a_call_waits_a_little_less_than_the_agent_does() {
+    let wait = |kind, version| tool_call_wait(kind, version).as_secs();
+    assert_eq!(wait(AgentType::Hermes, None), 25);
+    assert_eq!(wait(AgentType::Cursor, None), 55);
+    assert_eq!(wait(AgentType::Antigravity, None), 175);
+    assert_eq!(wait(AgentType::Copilot, None), 1795);
+    assert_eq!(wait(AgentType::ClaudeCode, None), 86395);
+    // What nobody knows is taken for the shortest.
+    assert_eq!(wait(AgentType::CommandCode, None), 25);
+    assert_eq!(wait(AgentType::Custom("some-agent"), Some("1.0.0")), 25);
+    // A limit that came with a version is that version's.
+    assert_eq!(wait(AgentType::Kiro, Some("3.12.0")), 86395);
+    for version in [None, Some("3.11.9"), Some("unknown")] {
+        assert_eq!(wait(AgentType::Kiro, version), 25, "{version:?}");
+    }
+    for record in all() {
+        let Some(limit) = &record.tool_call_limit else {
+            continue;
+        };
+        assert!(limit.secs > CALL_LIMIT_MARGIN.as_secs(), "{:?}", record.kind);
+        let since = limit.since.as_deref();
+        assert!(since.is_none_or(|since| Version::parse(since).is_some()), "{:?}", record.kind);
+    }
+}
+
+#[test]
+fn who_asks_with_a_tool_of_its_own() {
+    assert!(asks_by_itself(AgentType::ClaudeCode));
+    assert!(asks_by_itself(AgentType::Grok));
+    for kind in [AgentType::Codex, AgentType::Pi, AgentType::Hermes, AgentType::Custom("x")] {
+        assert!(!asks_by_itself(kind), "{kind:?}");
     }
 }

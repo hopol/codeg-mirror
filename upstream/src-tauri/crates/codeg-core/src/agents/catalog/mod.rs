@@ -31,7 +31,9 @@ mod tests;
 pub use version::Version;
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use codeg_protocol::agent::{
     AccountMode, ApprovalEnforcement, ContextUsageSupport, ForkSupport, KeyForm, LimitKind,
@@ -136,6 +138,10 @@ pub struct AgentRecord {
     /// `codeg_acp::acp::file_system_runtime`).
     #[serde(default)]
     pub home_vars: Vec<Vec<String>>,
+    /// The folder the agent makes for its files inside the one its first home
+    /// variable names (Gemini CLI's `.gemini`); left out where that is the one.
+    #[serde(default)]
+    pub folder_in_home: Option<String>,
     /// The variables that move one of the agent's stores without naming a
     /// root: its database (`CODEX_SQLITE_HOME`, `OPENCODE_DB`) or the root
     /// directory's own name (Qoder's `QODER_CONFIG_DIR_NAME`, the
@@ -168,6 +174,15 @@ pub struct AgentRecord {
     pub login: Option<LoginCommand>,
     /// Upper bounds: effective = static ∩ negotiated, never below what a session can negotiate.
     pub static_caps: SessionCapabilities,
+    /// How long the agent waits for a call of one of codeg-mcp's tools, set up
+    /// as Codeg sets it up; `None`: nobody knows.
+    #[serde(default)]
+    pub tool_call_limit: Option<ToolCallLimit>,
+    /// In every mode it has a tool of its own to ask the user with, and Codeg
+    /// shows what it asks. An agent that asks only while it plans (Codex) has
+    /// none.
+    #[serde(default)]
+    pub own_question_tool: bool,
     /// The settings page's sections for this kind, in page order (§8.5).
     pub settings_sections: Vec<SettingsSection>,
     /// The row's place among the onboarding's featured agents (§8A).
@@ -211,9 +226,35 @@ pub struct AgentRecord {
     /// them somewhere else, or nobody knows where.
     #[serde(default)]
     pub secret_files: Vec<String>,
+    /// The files that hold nothing but a sign-in, by the same root: taking
+    /// them away signs a kind out that has no command for it. Never one that
+    /// can hold anything else the user wrote.
+    #[serde(default)]
+    pub sign_out_files: Vec<String>,
+    /// A sign-in in a folder set up with another provider is what the agent
+    /// then runs on (its launch asks for the login). Without it, one could be
+    /// signed in to and the provider still be paid.
+    #[serde(default)]
+    pub login_beside_settings: bool,
+    /// Its sessions are files Codeg can copy to another source's folder, where
+    /// they go on whole (`codeg_acp::moves`).
+    #[serde(default)]
+    pub session_copy: bool,
     /// `limit_patterns`, compiled, in the same order.
     #[serde(skip)]
     limit_matchers: Vec<Regex>,
+}
+
+/// The longest one tool call may take.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolCallLimit {
+    /// In seconds, with the progress codeg-mcp reports while a call waits, for
+    /// an agent whose clock that sets back.
+    pub secs: u64,
+    /// The first version it holds for; `None`: all Codeg runs.
+    #[serde(default)]
+    pub since: Option<String>,
 }
 
 /// How Codeg talks to the agent.
@@ -324,6 +365,14 @@ pub struct LoginCommand {
     /// folder.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folder_args: Vec<String>,
+    /// It starts the whole agent, or its setup, where signing in is one of
+    /// the things to do: that it ended well doesn't say somebody signed in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole_app: bool,
+    /// What the code it shows looks like, as a regular expression, for the
+    /// sign-in page that asks for one. Without it no code is looked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_pattern: Option<String>,
 }
 
 /// The settings page's sections, declared in page order.
@@ -393,6 +442,16 @@ impl AgentRecord {
     /// first root.
     pub fn instance_home_var(&self) -> Option<&str> {
         self.home_vars.first()?.first().map(String::as_str)
+    }
+
+    /// What the paths of `login_files`, `secret_files` and `sign_out_files`
+    /// begin at, by the folder the agent keeps its files in (`home`): that
+    /// one, but Gemini CLI's is one inside the folder its variable names.
+    pub fn sign_in_root<'a>(&self, home: &'a Path) -> &'a Path {
+        match &self.folder_in_home {
+            Some(folder) if home.ends_with(folder) => home.parent().unwrap_or(home),
+            _ => home,
+        }
     }
 
     /// The sign-in methods to offer, preferred first. A remote client never
@@ -556,6 +615,34 @@ pub fn own_key(agent_type: AgentType) -> Option<&'static KeyForm> {
 /// record.
 pub fn static_caps(agent_type: AgentType) -> SessionCapabilities {
     record(agent_type).map_or(GENERIC_ACP_CAPS, |record| record.static_caps)
+}
+
+/// The limit of an agent nobody knows the limit of: the shortest there is.
+const UNKNOWN_CALL_LIMIT: Duration = Duration::from_secs(30);
+
+/// What is left of a call's limit for its answer to arrive in.
+const CALL_LIMIT_MARGIN: Duration = Duration::from_secs(5);
+
+/// How long a tool of codeg-mcp may keep `agent_type` waiting: its limit, less
+/// the time the answer takes. `version`: what the running agent says it is, if
+/// it does.
+pub fn tool_call_wait(agent_type: AgentType, version: Option<&str>) -> Duration {
+    let limit = record(agent_type).and_then(|record| record.tool_call_limit.as_ref());
+    let limit = limit.filter(|limit| match &limit.since {
+        None => true,
+        Some(since) => {
+            let version = version.and_then(Version::parse);
+            version.is_some_and(|version| Some(version) >= Version::parse(since))
+        }
+    });
+    let limit = limit.map_or(UNKNOWN_CALL_LIMIT, |limit| Duration::from_secs(limit.secs));
+    limit.saturating_sub(CALL_LIMIT_MARGIN)
+}
+
+/// Whether `agent_type` asks the user with a tool of its own
+/// ([`AgentRecord::own_question_tool`]).
+pub fn asks_by_itself(agent_type: AgentType) -> bool {
+    record(agent_type).is_some_and(|record| record.own_question_tool)
 }
 
 /// The onboarding's featured agents, in their fixed order (§8A).

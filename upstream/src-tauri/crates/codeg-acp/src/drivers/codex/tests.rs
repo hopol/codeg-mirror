@@ -17,11 +17,12 @@ use codeg_history::item_ids::codex::{history_id, HistoryRef};
 use codeg_history::parsers::codex::CodexParser;
 use codeg_history::parsers::AgentParser;
 use codeg_protocol::agent::{
-    AgentEvent, AgentInstanceId, BackgroundTaskKind, CancelCause, ConfigOption, ContextUsage,
-    CredentialBinding, DispatchOutcome, Failure, FailureClass, GoalAction, InitialOption, InitialOptionOutcome, Item,
-    ItemBody, ItemId, ItemStatus, LimitScope, NoticeCode, OptionKind, OptionValue, QuestionReply,
-    Request, RequestAnswer, ResolvedLaunch, SessionPatch, SetterOutcome, SteerOutcome, StopReason,
-    ToolCall, ToolCanonical, TurnId,
+    AgentEvent, AgentInstanceId, AnswerOrigin, BackgroundTaskKind, CancelCause, ConfigOption,
+    ContextUsage, CredentialBinding, DispatchOutcome, Failure, FailureClass, GoalAction,
+    InitialOption, InitialOptionOutcome, IntentAction, Item, ItemBody, ItemId, ItemStatus,
+    LimitScope, NoticeCode, OptionKind, OptionValue, QuestionReply, Request, RequestAnswer,
+    ResolvedLaunch, SessionPatch, SetterOutcome, SteerOutcome, StopReason, ToolApproval, ToolCall,
+    ToolCanonical, TurnId,
 };
 use codeg_protocol::cli_run::CLI_CALLER_ENV;
 use codeg_protocol::models::agent::AgentType;
@@ -667,11 +668,15 @@ async fn new_session_sends_the_folder_instructions_and_thread_config() {
     assert_eq!(server["command"], "codeg-mcp");
     assert_eq!(server["env"][CLI_CALLER_ENV], "conversation-7");
     assert!(server.get("tools").is_none(), "{server}");
-    // Codeg's own: what only reads, and the question tool, need no card.
+    assert!(server.get("tool_timeout_sec").is_none(), "{server}");
+    // Codeg's own: what only reads, the question tool, and a word to an agent
+    // that runs need no card. Its tools may wait for a person.
+    assert_eq!(config["mcp_servers"][CODEG_MCP_SERVER]["tool_timeout_sec"], 86_400);
     let tools = &config["mcp_servers"][CODEG_MCP_SERVER]["tools"];
     assert_eq!(tools["ask_user_question"], json!({"approval_mode": "approve"}));
     assert_eq!(tools["session_list"], json!({"approval_mode": "approve"}));
-    assert!(tools.get("delegate_to_agent").is_none(), "{tools}");
+    assert_eq!(tools["tell_agent"], json!({"approval_mode": "approve"}));
+    assert!(tools.get("start_agent").is_none(), "{tools}");
     // The process never got the thread's pair.
     assert!(
         !rig.fake
@@ -887,6 +892,84 @@ async fn resume_sends_the_path_and_never_a_model_provider() {
     assert_eq!(resume["excludeTurns"], true);
     assert!(resume.get("modelProvider").is_none(), "{resume}");
     assert!(rig.fake.requests("thread/unsubscribe").is_empty());
+}
+
+/// What a copied fork goes on from is opened before it, by its id, and let go of
+/// again; one that is put away, or open in a terminal, Codex knows already.
+#[tokio::test(start_paused = true)]
+async fn what_a_copied_thread_goes_on_from_is_opened_first() {
+    let rig = rig(|fake: &FakeCodex, frame: &Value| {
+        let why = match frame["params"]["threadId"].as_str() {
+            Some("thread-away") => "session thread-away is archived",
+            Some("thread-open") => "thread thread-open already has an active writer",
+            _ => return false,
+        };
+        fake.respond_error(frame, -32600, why);
+        true
+    })
+    .await;
+    rig.driver.initialize(FENCE).await.expect("initialize");
+    let ancestors = ["thread-old", "thread-away", "thread-open", "thread-mid"];
+    let open = open_session();
+    let ids = ancestors.map(str::to_owned);
+    let learned = rig.driver.learn_sessions(FENCE, &ids, &open).await;
+    learned.expect("opened, or known");
+    let resume = ResumeSession {
+        session_id: "thread-r".to_owned(),
+        store: None,
+        open,
+    };
+    rig.driver.resume_session(FENCE, resume).await.expect("resumed");
+    let of = |method: &str| -> Vec<Value> {
+        let frames = rig.fake.requests(method);
+        frames.iter().map(|frame| frame["params"]["threadId"].clone()).collect()
+    };
+    assert_eq!(of("thread/resume")[..4], ancestors);
+    assert_eq!(of("thread/resume")[4], "thread-r");
+    for frame in rig.fake.requests("thread/resume") {
+        assert!(frame["params"].get("path").is_none(), "{frame}");
+    }
+    assert_eq!(of("thread/unsubscribe"), ["thread-old", "thread-mid"]);
+    assert!(rig.fake.requests("thread/unarchive").is_empty());
+}
+
+/// A fork without its past isn't opened as if it had none.
+#[tokio::test(start_paused = true)]
+async fn a_past_codex_does_not_open_stops_the_copied_thread() {
+    let rig = rig(|fake: &FakeCodex, frame: &Value| {
+        if frame["method"] != "thread/resume" {
+            return false;
+        }
+        fake.respond_error(frame, -32600, "no rollout found for thread id thread-old");
+        true
+    })
+    .await;
+    rig.driver.initialize(FENCE).await.expect("initialize");
+    let ancestors = ["thread-old".to_owned()];
+    let learned = rig.driver.learn_sessions(FENCE, &ancestors, &open_session()).await;
+    assert!(matches!(learned, Err(DriverError::Failed(_))), "{learned:?}");
+}
+
+/// A copy may be taken for another thread: nothing is sent to that.
+#[tokio::test(start_paused = true)]
+async fn a_thread_that_opens_as_another_one_is_refused() {
+    let rig = rig(|fake: &FakeCodex, frame: &Value| {
+        if frame["method"] != "thread/resume" {
+            return false;
+        }
+        fake.respond(frame, json!({ "thread": { "id": "thread-x" }, "model": MODEL }));
+        true
+    })
+    .await;
+    rig.driver.initialize(FENCE).await.expect("initialize");
+    let resume = ResumeSession {
+        session_id: "thread-r".to_owned(),
+        store: None,
+        open: open_session(),
+    };
+    let refused = rig.driver.resume_session(FENCE, resume).await;
+    assert!(matches!(refused, Err(DriverError::Failed(_))), "{refused:?}");
+    assert_eq!(rig.fake.requests("thread/unsubscribe").len(), 1);
 }
 
 /// A trusted project has settings of its own: what they say of approvals is
@@ -2155,7 +2238,7 @@ async fn a_tool_call_carries_its_native_id_beside_its_own_extra() {
         "type": "mcpToolCall",
         "id": "call-2",
         "server": "codeg-mcp",
-        "tool": "delegate_to_agent",
+        "tool": "start_agent",
         "status": "completed",
         "arguments": {},
         "result": {
@@ -2402,12 +2485,12 @@ async fn full_access_lets_an_mcp_tool_run_without_a_card() {
     pick_mode(&rig, "full-access").await;
     let native = running(&rig).await;
     // Not before Codex took it over.
-    elicitation(&rig.fake, 6, THREAD, &native, Some("delegate_to_agent"));
+    elicitation(&rig.fake, 6, THREAD, &native, Some("start_agent"));
     until(&rig.host, "a card", |log| log.opened.len() == 1).await;
 
     full_access_applies(&rig.fake);
     let allowed = json!({"action": "accept", "content": {}, "_meta": null});
-    elicitation(&rig.fake, 7, THREAD, &native, Some("get_delegation_status"));
+    elicitation(&rig.fake, 7, THREAD, &native, Some("check_user_feedback"));
     assert_eq!(reply_to(&rig.fake, 7).await["result"], allowed);
     running_child(&rig, &native).await;
     elicitation(&rig.fake, 8, "child-1", "child-turn", Some("look"));
@@ -2420,7 +2503,7 @@ async fn full_access_lets_an_mcp_tool_run_without_a_card() {
 
     // And any other mode asks before a tool runs.
     pick_mode(&rig, "auto").await;
-    elicitation(&rig.fake, 10, THREAD, &native, Some("delegate_to_agent"));
+    elicitation(&rig.fake, 10, THREAD, &native, Some("start_agent"));
     until(&rig.host, "the tool's card", |log| log.opened.len() == 3).await;
 }
 
@@ -2602,6 +2685,92 @@ async fn stop_ends_the_running_command_as_cancelled() {
     let failed = item_id(&native, "call-0");
     assert_eq!(closes(&log, &failed), vec![ItemStatus::Failed]);
     assert_eq!(tool_call(&log, &failed).exit_code, Some(2));
+}
+
+/// Codex's reviewer decided `status` about `call`, or about network access.
+fn reviews(fake: &FakeCodex, native: &str, call: Option<&str>, status: &str) {
+    let action = match call {
+        Some(_) => json!({ "type": "command", "source": "unifiedExec", "command": "cargo test" }),
+        None => json!({
+            "type": "networkAccess", "target": "https://example.test", "host": "example.test",
+        }),
+    };
+    fake.notify(
+        "item/autoApprovalReview/completed",
+        json!({
+            "threadId": THREAD, "turnId": native, "reviewId": "r1", "targetItemId": call,
+            "decisionSource": "agent", "action": action,
+            "review": { "status": status, "riskLevel": "low", "userAuthorization": "high",
+                        "rationale": "Reads only." },
+        }),
+    );
+}
+
+/// The approvals `id` was sent with.
+fn approvals(log: &FakeHostLog, id: &ItemId) -> Vec<ToolApproval> {
+    log.events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ItemUpsert { item } if item.id == *id => match &item.body {
+                ItemBody::ToolCall(call) => call.approval.clone(),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_review_marks_its_call_and_says_nothing_else() {
+    let rig = session(plain).await;
+    let native = running(&rig).await;
+    // One that runs already, and has printed something.
+    item(&rig.fake, "item/started", &native, command("call-1", "inProgress"));
+    let id = item_id(&native, "call-1");
+    shown(&rig.host, &id).await;
+    rig.fake.notify(
+        "item/commandExecution/outputDelta",
+        json!({ "threadId": THREAD, "turnId": native, "itemId": "call-1", "delta": "begin\n" }),
+    );
+    reviews(&rig.fake, &native, Some("call-1"), "approved");
+    until(&rig.host, "the review", |log| !approvals(log, &id).is_empty()).await;
+    let log = rig.host.log();
+    let approval = approvals(&log, &id).remove(0);
+    assert_eq!(approval.origin, Some(AnswerOrigin::AutoReview));
+    assert_eq!(approval.intent.unwrap().action, IntentAction::Allow);
+    assert_eq!(
+        approval.label.as_deref(),
+        Some("Risk: low\nAuthorization: high\nRationale: Reads only.")
+    );
+    assert_eq!(tool_call(&log, &id).output.as_deref(), Some("begin\n"));
+    // Told once: what the user may answer later about the call stays.
+    item(&rig.fake, "item/completed", &native, command("call-1", "completed"));
+
+    // One whose review comes before it.
+    reviews(&rig.fake, &native, Some("call-2"), "denied");
+    item(&rig.fake, "item/started", &native, command("call-2", "inProgress"));
+    let second = item_id(&native, "call-2");
+    until(&rig.host, "the second call", |log| {
+        !approvals(log, &second).is_empty()
+    })
+    .await;
+
+    // No call has network access: only a refusal is told.
+    reviews(&rig.fake, &native, None, "approved");
+    reviews(&rig.fake, &native, None, "denied");
+    complete(&rig.fake, &native, "completed");
+    until(&rig.host, "the turn's end", |log| !ends(log).is_empty()).await;
+    let log = rig.host.log();
+    assert_eq!(approvals(&log, &id).len(), 1);
+    let refused = approvals(&log, &second);
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].intent.unwrap().action, IntentAction::Reject);
+    let told = notices(&log);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(
+        told[0].0,
+        "Codex's auto-review declined: network access to https://example.test"
+    );
 }
 
 /// A command that asked for approval starts without its process (recorded
@@ -5119,6 +5288,49 @@ async fn a_resolved_request_is_withdrawn_as_the_agents() {
         Err(DriverError::UnknownRequest(_)) => {}
         other => panic!("a withdrawn request took an answer: {other:?}"),
     }
+}
+
+/// Nobody answered in time: `cancel` would end the turn, though it is the only
+/// refusal the request lists.
+#[tokio::test(start_paused = true)]
+async fn a_command_refused_once_is_declined_and_the_turn_goes_on() {
+    let rig = session(plain).await;
+    let native = running(&rig).await;
+    rig.fake.request(
+        7,
+        "item/commandExecution/requestApproval",
+        json!({
+            "threadId": THREAD,
+            "turnId": native,
+            "itemId": "call-1",
+            "command": "cargo test",
+            "availableDecisions": ["accept", "cancel"],
+        }),
+    );
+    until(&rig.host, "the approval", |log| !log.opened.is_empty()).await;
+    let request_id = rig.host.log().opened[0].request_id.clone();
+    let refused = rig.driver.refuse_once(FENCE, &request_id, "Nobody was there.");
+    refused.await.expect("refused");
+    let reply = reply_to(&rig.fake, 7).await;
+    assert_eq!(reply["result"], json!({ "decision": "decline" }));
+    assert!(ends(&rig.host.log()).is_empty());
+    let again = rig.driver.refuse_once(FENCE, &request_id, "Nobody was there.");
+    assert!(matches!(again.await, Err(DriverError::UnknownRequest(_))));
+}
+
+/// It holds nothing up, and Codex is told nothing.
+#[tokio::test(start_paused = true)]
+async fn an_async_question_refused_once_only_goes() {
+    let rig = session(plain).await;
+    let request_id = ask_async_question(&rig).await.request_id;
+    let refused = rig.driver.refuse_once(FENCE, &request_id, "Nobody was there.");
+    refused.await.expect("its card goes");
+    caught_up().await;
+    assert!(rig.fake.requests("turn/steer").is_empty());
+    assert_eq!(rig.fake.requests("turn/start").len(), 1);
+    let late = RequestAnswer::Decline { feedback: None };
+    let late = rig.driver.respond(FENCE, &request_id, late).await;
+    assert!(matches!(late, Err(DriverError::UnknownRequest(_))));
 }
 
 #[tokio::test(start_paused = true)]

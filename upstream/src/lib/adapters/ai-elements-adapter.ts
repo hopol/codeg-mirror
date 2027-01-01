@@ -44,6 +44,8 @@ import type {
   TimelineTurnView,
 } from "@/stores/conversation-runtime/shape"
 import {
+  codegOperation,
+  isAgentTool,
   normalizeToolName,
   toolCallFamily,
   toolInputText,
@@ -68,6 +70,12 @@ import {
 } from "@/lib/browser/page-handoff-block"
 import { CODE_MODE_CALLS_META_KEY } from "@/lib/activity/code-mode"
 import { ownContentOf } from "@/lib/adapters/relay-messages"
+import {
+  isAgentDelivery,
+  joinsReply,
+  parseAgentMessages,
+  type AgentMessage,
+} from "@/lib/agent-messages"
 import { isHandoffText } from "@/lib/handoff-text"
 // The composer's own serialization of a reference badge, so a badge rebuilt
 // here is the same inline token the transcript already knows how to parse —
@@ -254,6 +262,17 @@ export type AdaptedContentPart =
    *  once it had reset (`relay-messages.ts`): a divider, not something the
    *  user wrote. */
   | { type: "continuation" }
+  | AdaptedAgentMessagesPart
+
+/** What other agents said to this one, or the user's answer to its question:
+ *  in the user's role in the transcript, and no message the user wrote. */
+export interface AdaptedAgentMessagesPart {
+  type: "agent-messages"
+  /** The delivery that brought them. */
+  deliveryId: string | null
+  /** In the order they were sent. */
+  messages: AgentMessage[]
+}
 
 /**
  * A notice the transcript carries: one of Codeg's own (`code`, which the
@@ -1325,7 +1344,8 @@ function goalRunKeyFromRun(part: AdaptedGoalRunPart): string | null {
  * Parts that ARE the turn's answer rather than the process that produced it:
  * prose, the codex Plan-mode document the user has to read, and a generated
  * image. Everything else (tool calls and results, reasoning, todo plans,
- * delegation and background-task polls) is process and belongs in the capsule.
+ * delegation and background-task polls, what other agents sent) is process and
+ * belongs in the capsule.
  *
  * Written as an exhaustive switch rather than a type set on purpose: a new
  * `AdaptedContentPart` variant then fails to compile here until it is
@@ -1350,6 +1370,7 @@ export function isTurnAnswerPart(part: AdaptedContentPart): boolean {
     case "background-task-group":
     case "goal-run":
     case "plan":
+    case "agent-messages":
       return false
   }
 }
@@ -1805,9 +1826,6 @@ function delegationMeta(item: DelegationItem): Record<string, unknown> {
   if (item.child_conversation_id !== undefined) {
     record.child_conversation_id = item.child_conversation_id
   }
-  if (item.child_connection_id !== undefined) {
-    record.child_connection_id = item.child_connection_id
-  }
   const agent = item.agent ? parseAgentInstanceId(item.agent) : null
   if (agent) record.agent_type = agent.kind
   if (item.preview) record.task_preview = item.preview
@@ -2009,8 +2027,10 @@ function nestedWorkOf(
       backgroundTaskId,
     }
   }
+  const own = scriptedAgentCalls(call, layout).calls
   const calls = nested.filter(
-    (item): item is ToolCallItem => item.type === "tool_call"
+    (item): item is ToolCallItem =>
+      item.type === "tool_call" && !own.includes(item)
   )
   if (calls.length > 0) {
     meta = {
@@ -2068,6 +2088,34 @@ function toolCallState(
   }
 }
 
+/** The calls of a code-mode script (OpenCode runs every MCP tool in one) that
+ *  start, tell, list or stop agents, drawn as steps of their own. A script of
+ *  nothing else isn't drawn itself; one with other calls in it, or that went
+ *  wrong, is (`script`), and those of its calls that went through follow it. */
+function scriptedAgentCalls(
+  call: ToolCallItem,
+  layout: TurnLayout
+): { calls: ToolCallItem[]; script: boolean } {
+  const wrong = call.status === "failed" || call.status === "cancelled"
+  const calls =
+    asRecord(call.input)?.code === undefined
+      ? []
+      : childrenOf(layout, call.id).filter(
+          (item): item is ToolCallItem => item.type === "tool_call"
+        )
+  const agents = calls.filter((child) => {
+    const operation = codegOperation(child)
+    return child.canonical === "codeg" && operation && isAgentTool(operation)
+  })
+  if (!wrong && agents.length > 0 && agents.length === calls.length) {
+    return { calls: agents, script: false }
+  }
+  const went = agents.filter(
+    ({ status }) => status === "completed" || (!wrong && isOpenStatus(status))
+  )
+  return { calls: went, script: true }
+}
+
 /** A tool call's parts: its card (or the pictures it returned, or the plan
  *  its input is), then the notices raised under it — an MCP server's sign-in
  *  link, say. */
@@ -2085,6 +2133,24 @@ function adaptToolCall(
 }
 
 function adaptToolCallCard(
+  call: ToolCallItem,
+  layout: TurnLayout,
+  ctx: AdaptContext,
+  trimmed: boolean
+): AdaptedContentPart[] {
+  const agentCalls = scriptedAgentCalls(call, layout)
+  if (agentCalls.calls.length === 0) {
+    return adaptOwnCard(call, layout, ctx, trimmed)
+  }
+  return [
+    ...(agentCalls.script ? adaptOwnCard(call, layout, ctx, trimmed) : []),
+    ...agentCalls.calls.flatMap((child) =>
+      adaptOwnCard(child, layout, ctx, ctx.trimmed?.has(child.id) ?? false)
+    ),
+  ]
+}
+
+function adaptOwnCard(
   call: ToolCallItem,
   layout: TurnLayout,
   ctx: AdaptContext,
@@ -2333,9 +2399,14 @@ function adaptAssistantItem(
     // its launch call carries: neither is a part of its own.
     case "background_task":
     case "delegation":
-    // Drawn as messages of their own (`adaptTurnItems`).
-    case "user_message":
     case "notice":
+      return item.type === "notice" ? [noticePart(item)] : []
+    case "user_message": {
+      if (item.type !== "user_message") return []
+      const part = agentMessagesPart(item, ownContentOf(item.content).content)
+      return part && joinsReply(part.messages) ? [part] : []
+    }
+    // Drawn as messages of their own (`adaptTurnItems`).
     case "error":
     case "segment_boundary":
       return []
@@ -2380,9 +2451,24 @@ function itemParts(
   return parts
 }
 
+/** What other agents sent in `item`, of which `content` is left without what
+ *  Codeg put ahead of it; null for a message of the user's. */
+function agentMessagesPart(
+  item: UserMessageItem,
+  content: UserMessageItem["content"]
+): AdaptedAgentMessagesPart | null {
+  if (!isAgentDelivery(item)) return null
+  const messages = parseAgentMessages(
+    content
+      .flatMap((block) => (block.type === "text" ? [block.text] : []))
+      .join("\n")
+  )
+  return { type: "agent-messages", deliveryId: item.op_id ?? null, messages }
+}
+
 /** A user message: its text with the attachments lifted onto the chip row,
  *  and its pictures. What Codeg sent when the conversation went on after a
- *  usage limit is a divider, or nothing. */
+ *  usage limit is a divider, or nothing; what other agents sent, theirs. */
 function adaptUserMessage(
   item: UserMessageItem,
   text: AdapterMessageText
@@ -2396,6 +2482,16 @@ function adaptUserMessage(
       id: item.id,
       role: "system",
       content: [{ type: "continuation" }],
+      timestamp: item.at ?? "",
+    }
+  }
+  const fromAgents = agentMessagesPart(item, own.content)
+  if (fromAgents) {
+    if (fromAgents.messages.length === 0) return null
+    return {
+      id: item.id,
+      role: "system",
+      content: [fromAgents],
       timestamp: item.at ?? "",
     }
   }
@@ -2437,7 +2533,8 @@ function noticePart(item: NoticeItem): AdaptedNoticePart {
   }
 }
 
-/** A line that isn't the agent's reply: a notice, a failure, a switch. */
+/** A line that isn't the agent's reply: a notice before or after it, a
+ *  failure, a switch. */
 function adaptSystemItem(item: Item): AdaptedMessage | null {
   let content: AdaptedContentPart[]
   switch (item.type) {
@@ -2688,9 +2785,31 @@ function adaptTurnItems(
   let first: Item | null = null
   let trimmedIds: ItemId[] = []
   let stats: ReplyStats | null = null
+  // Notices told since the reply's last part.
+  let told: NoticeItem[] = []
 
+  const pushLine = (item: Item) => {
+    const message = cachedMessage(item, ctx.text, messageCache, () =>
+      adaptSystemItem(item)
+    )
+    if (message) slots.push({ message })
+  }
+  // A notice told while the agent replies is a line of that reply: it ends
+  // nothing, and the steps after it go on in the same reply. One that nothing
+  // followed stands below the reply, once that is over.
+  const joinTold = () => {
+    for (const item of told) {
+      parts = parts.concat(
+        itemParts(item, NO_ITEMS, layout, ctx, caches?.parts ?? null)
+      )
+    }
+    told = []
+  }
   const flush = () => {
+    if (view.live) joinTold()
     if (first) slots.push({ first, parts, trimmedIds, stats })
+    told.forEach(pushLine)
+    told = []
     parts = []
     first = null
     trimmedIds = []
@@ -2706,12 +2825,20 @@ function adaptTurnItems(
   }
 
   for (const item of layout.top) {
-    if (item.type === "user_message") {
+    if (
+      item.type === "user_message" &&
+      // What became of the agents it set to work is a step of the reply.
+      itemParts(item, NO_ITEMS, layout, ctx, caches?.parts ?? null).length === 0
+    ) {
       flush()
       const message = cachedMessage(item, ctx.text, messageCache, () =>
         adaptUserMessage(item, ctx.text)
       )
       if (message) slots.push({ message })
+      continue
+    }
+    if (item.type === "notice" && first !== null) {
+      told.push(item)
       continue
     }
     if (
@@ -2720,10 +2847,7 @@ function adaptTurnItems(
       item.type === "segment_boundary"
     ) {
       flush()
-      const message = cachedMessage(item, ctx.text, messageCache, () =>
-        adaptSystemItem(item)
-      )
-      if (message) slots.push({ message })
+      pushLine(item)
       continue
     }
     const nested = layout.nested.get(item.id) ?? NO_ITEMS
@@ -2738,6 +2862,7 @@ function adaptTurnItems(
     if (!view.live) stats = ctx.replyStats?.get(item.id) ?? stats
     if (itemOut.length === 0) continue
     first ??= item
+    joinTold()
     parts = parts.length === 0 ? itemOut : parts.concat(itemOut)
   }
   flush()
@@ -2755,7 +2880,7 @@ function adaptTurnItems(
           slot.parts,
           slot.trimmedIds,
           // Only the turn's last reply is still being written: one it went on
-          // after (a message sent into it, a notice) is over.
+          // after (a message sent into it, a failure) is over.
           view.live && i === lastReply,
           i === lastReply ? timing : null,
           slot.stats,

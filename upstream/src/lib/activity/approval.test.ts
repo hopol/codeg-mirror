@@ -50,6 +50,21 @@ describe("approvalFromItem", () => {
     expect(allow("session")).toBe("allowAlways")
   })
 
+  it("tells a decision of the agent's own reviewer from the user's", () => {
+    expect(
+      approvalFromItem({
+        request_id: "review:call-1",
+        label: "Risk: low",
+        intent: { action: "allow", scope: "once" },
+        origin: { type: "auto_review" },
+      })
+    ).toMatchObject({
+      decision: "allowOnce",
+      optionName: "Risk: low",
+      origin: "auto_review",
+    })
+  })
+
   it("folds every rejection into one decision", () => {
     expect(
       approvalFromItem({
@@ -57,6 +72,22 @@ describe("approvalFromItem", () => {
         intent: { action: "reject", scope: "always" },
       })?.decision
     ).toBe("rejected")
+  })
+
+  it("reads one nobody answered in time as a rejection", () => {
+    const unattended = approvalFromItem({
+      request_id: "r",
+      origin: { type: "unattended" },
+      at: "2026-12-31T09:41:12Z",
+    })
+    expect(unattended).toMatchObject({
+      decision: "rejected",
+      optionName: null,
+      origin: "unattended",
+    })
+    // The user's own decline picks no option either, and says nothing here.
+    const declined = { request_id: "r", origin: { type: "user" as const } }
+    expect(approvalFromItem(declined)).toBeNull()
   })
 
   it("draws nothing for a missing or unanswered approval", () => {

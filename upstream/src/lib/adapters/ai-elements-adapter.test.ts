@@ -28,6 +28,7 @@ import {
   type ItemStatus,
   type ToolCanonical,
 } from "@/lib/agent-contract"
+import { CODE_MODE_CALLS_META_KEY } from "@/lib/activity/code-mode"
 import type { ReplyStats } from "@/lib/api/reply-stats"
 import type { PageHandoffBlock } from "@/lib/browser/page-handoff-block"
 import {
@@ -2340,7 +2341,7 @@ describe("adaptTimelineTurn — lines that are not the reply", () => {
     })
   })
 
-  it("draws a notice and a failure as system lines between replies", () => {
+  it("keeps a notice told during the reply in it, and draws a failure as a system line", () => {
     const messages = adaptTimelineTurn(
       view([
         say("a", "first"),
@@ -2366,13 +2367,11 @@ describe("adaptTimelineTurn — lines that are not the reply", () => {
     )
     expect(messages.map((m) => [m.role, m.content.map((p) => p.type)])).toEqual(
       [
-        ["assistant", ["text"]],
-        ["system", ["notice"]],
-        ["assistant", ["text"]],
+        ["assistant", ["text", "notice", "text"]],
         ["system", ["turn-error"]],
       ]
     )
-    expect(messages[1]?.content[0]).toEqual({
+    expect(messages[0]?.content[1]).toEqual({
       type: "notice",
       severity: "warning",
       text: "Retrying",
@@ -2381,10 +2380,46 @@ describe("adaptTimelineTurn — lines that are not the reply", () => {
       params: null,
       itemId: "n",
     })
-    expect(messages[3]?.content[0]).toEqual({
+    expect(messages[1]?.content[0]).toEqual({
       type: "turn-error",
       message: "API Error: 529",
     })
+  })
+
+  it("streams on as one reply past a notice, and draws one before it apart", () => {
+    const notice = (id: string): Item => ({
+      id,
+      turn_id: TURN,
+      status: "completed",
+      type: "notice",
+      severity: "info",
+      text: id,
+    })
+    const items = [
+      user("u", "go"),
+      notice("early"),
+      call("c1", "Bash", "shell"),
+      notice("late"),
+      call("c2", "Bash", "shell"),
+      notice("last"),
+    ]
+    const drawn = (live: boolean) =>
+      adaptTimelineTurn(view(items, live), CTX).map((m) => [
+        m.role,
+        m.content.map((p) => p.type),
+      ])
+    expect(drawn(true)).toEqual([
+      ["user", ["text"]],
+      ["system", ["notice"]],
+      ["assistant", ["tool-call", "notice", "tool-call", "notice"]],
+    ])
+    // Over, what nothing followed stands below it.
+    expect(drawn(false)).toEqual([
+      ["user", ["text"]],
+      ["system", ["notice"]],
+      ["assistant", ["tool-call", "notice", "tool-call"]],
+      ["system", ["notice"]],
+    ])
   })
 
   it("keeps a coded notice's code and params for the renderer to word", () => {
@@ -2929,6 +2964,142 @@ describe("what stays in sight is what the search keeps", () => {
     expect(inSight).toEqual(
       kept.map(({ from_user, body }) => ({ from_user, body }))
     )
+  })
+})
+
+describe("adaptTimelineTurn: what agents say to one another", () => {
+  const REPORT =
+    '<agent-report from="ui" agent_type="codex" status="completed">\nBuilt.\n</agent-report>'
+  const delivered = (over: Partial<Extract<Item, { type: "user_message" }>>) =>
+    ({
+      ...user("u1", REPORT),
+      source: "collab",
+      op_id: "cd-1",
+      ...over,
+    }) as Item
+
+  it("draws a report as a step of the reply it came in", () => {
+    const messages = adaptTimelineTurn(
+      view([say("a0", "On it."), delivered({}), say("a1", "Thanks.")]),
+      CTX
+    )
+    expect(messages).toHaveLength(1)
+    expect(messages[0]).toMatchObject({
+      id: "a0",
+      role: "assistant",
+      content: [
+        { type: "text", text: "On it." },
+        {
+          type: "agent-messages",
+          deliveryId: "cd-1",
+          messages: [{ kind: "report", from: "ui", body: "Built." }],
+        },
+        { type: "text", text: "Thanks." },
+      ],
+    })
+  })
+
+  it("begins the agent's turn with the report that set it off", () => {
+    const messages = adaptTimelineTurn(
+      view([delivered({}), say("a1", "Thanks.")]),
+      CTX
+    )
+    expect(messages.map(({ id, role }) => [id, role])).toEqual([
+      ["u1", "assistant"],
+    ])
+  })
+
+  it("keeps a task, and a word from the one that started it, apart", () => {
+    const from = (text: string) =>
+      delivered({ content: [{ type: "text", text }] })
+    for (const text of [
+      "Build the page.",
+      '<agent-message from="parent">\nGo on.\n</agent-message>',
+    ]) {
+      const messages = adaptTimelineTurn(
+        view([from(text), say("a1", "Thanks.")]),
+        CTX
+      )
+      expect(messages.map((message) => message.role)).toEqual([
+        "system",
+        "assistant",
+      ])
+    }
+  })
+
+  it("takes the same words from the user for plain text", () => {
+    const [message] = adaptTimelineTurn(
+      view([delivered({ source: "prompt" })]),
+      CTX
+    )
+    expect(message.role).toBe("user")
+    expect(message.content).toMatchObject([{ type: "text" }])
+  })
+
+  it("draws the calls of a script that only sees to agents, not the script", () => {
+    const start = (id: string, name: string) =>
+      call(id, "codeg-mcp.start_agent", "codeg", {
+        parent_id: "s1",
+        input: { name, agent_type: "codex", task: `Do ${name}` },
+      })
+    const script = (fields: Partial<Extract<Item, { type: "tool_call" }>>) =>
+      call("s1", "execute", "codeg", {
+        input: { code: "await Promise.all([…])" },
+        ...fields,
+      })
+    const drawn = (items: Item[]) =>
+      adaptTimelineTurn(view(items), CTX)
+        .flatMap((message) => toolParts(message.content))
+        .map((part) => part.toolName)
+    const started = [start("c1", "ui"), start("c2", "docs")]
+    expect(drawn([script({}), ...started])).toEqual([
+      "start_agent",
+      "start_agent",
+    ])
+  })
+
+  it("draws a script with other calls in it, or gone wrong, and the agents it started", () => {
+    const start = (
+      id: string,
+      status: "completed" | "failed" | "in_progress"
+    ) =>
+      call(id, "codeg-mcp.start_agent", "codeg", {
+        parent_id: "s1",
+        status,
+        input: { name: id, agent_type: "codex", task: `Do ${id}` },
+      })
+    const script = (status: "completed" | "failed") =>
+      call("s1", "execute", "codeg", { status, input: { code: "…" } })
+    const drawn = (items: Item[]) =>
+      adaptTimelineTurn(view(items), CTX).flatMap((message) =>
+        toolParts(message.content)
+      )
+    const listed = (items: Item[]) =>
+      (
+        drawn(items)[0]?.meta?.[CODE_MODE_CALLS_META_KEY] as
+          | { tool: string }[]
+          | undefined
+      )?.map(({ tool }) => tool)
+    const names = (items: Item[]) => drawn(items).map((part) => part.toolName)
+
+    const other = call("c3", "probe.echo", "mcp", { parent_id: "s1" })
+    const mixed = [script("completed"), start("c1", "completed"), other]
+    expect(names(mixed)).toEqual(["bash", "start_agent"])
+    // Each call shows once.
+    expect(listed(mixed)).toEqual(["probe.echo"])
+
+    // Of one gone wrong, only what went through.
+    const partly = [
+      script("failed"),
+      start("c1", "completed"),
+      start("c2", "failed"),
+      start("c4", "in_progress"),
+    ]
+    expect(names(partly)).toEqual(["bash", "start_agent"])
+    expect(listed(partly)).toEqual([
+      "codeg-mcp.start_agent",
+      "codeg-mcp.start_agent",
+    ])
   })
 })
 

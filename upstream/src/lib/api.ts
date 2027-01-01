@@ -50,6 +50,7 @@ import type {
   ItemId,
   TurnId,
 } from "./agent-contract"
+import type { CollabAtWork, CollabTree } from "./collab"
 import type { FolderThemeColor } from "./theme-presets"
 import type { FollowUpIntent } from "./task-follow-up"
 import type {
@@ -1419,101 +1420,6 @@ export async function updateDeepSeekProviderRoutes(
   routes: DeepSeekProviderRoute[] | null
 ): Promise<void> {
   return getTransport().call("acp_update_deepseek_provider_routes", { routes })
-}
-
-/**
- * Step one of a browser-free Antigravity sign-in. Mirrors
- * `AntigravityLoginStart` in src-tauri/src/acp/antigravity_login.rs.
- * `agy acp --login` always asks for consent, so there is always a link.
- */
-export type AntigravityLoginStart = {
-  /** Opaque id for this attempt; pass it back to finish/cancel. */
-  handle: string
-  /** The Google consent URL — open it in any browser, on any machine. */
-  authUrl: string
-  /**
-   * Where the browser lands after consent. The CLI asks the user to paste
-   * that address (or the code) back, so the panel shows it as the expected
-   * next step.
-   */
-  redirectUri: string
-  methodId: string
-  /** codeg ends the waiting sign-in after this many seconds. */
-  expiresInSecs: number
-}
-
-/** Step two's answer. Mirrors `AntigravityLoginOutcome` in the same file. */
-export type AntigravityLoginOutcome = {
-  signedIn: boolean
-  /** The agent's own words when it refused; `null` on success. */
-  message: string | null
-  /**
-   * Whether the same link still works. True only when codeg rejected the paste
-   * itself — the CLI never saw it, so the consent already given is still good
-   * and only the paste needs fixing. False once the code went out:
-   * `agy acp --login` consumes it and exits.
-   */
-  retryable: boolean
-}
-
-/**
- * Begin signing in to Antigravity on a machine with no browser.
- *
- * `agy acp --login` prints a Google consent URL and waits on stdin for the
- * authorization code. The backend spawns that child, scrapes the link, and
- * hands it back so the consent can happen in whatever browser the user has.
- */
-export async function acpAntigravityLoginStart(
-  methodId: string
-): Promise<AntigravityLoginStart> {
-  // The backend spawns `agy acp --login` and waits up to 20s for the printed
-  // link. The remote-desktop proxy's 30s default leaves little margin on a
-  // loaded machine, so the ceiling clears the backend's own generously.
-  return getTransport().call(
-    "acp_antigravity_login_start",
-    { methodId },
-    { timeoutMs: 180_000 }
-  )
-}
-
-/**
- * Finish that sign-in with the authorization code (or the full address the
- * browser landed on). The backend writes it to the `agy acp --login` child's
- * stdin and waits for the CLI to exchange it and store the credential.
- */
-export async function acpAntigravityLoginFinish(
-  handle: string,
-  redirect: string
-): Promise<AntigravityLoginOutcome> {
-  // Up to 180s for the CLI's token exchange. Timing out under that would be the
-  // worst case available: the attempt is already spent, so the sign-in cannot
-  // be retried, and its result would be lost with it.
-  return getTransport().call(
-    "acp_antigravity_login_finish",
-    { handle, redirect },
-    { timeoutMs: 240_000 }
-  )
-}
-
-/** Abandon a pending browser-free sign-in and stop its agent process. */
-export async function acpAntigravityLoginCancel(handle: string): Promise<void> {
-  return getTransport().call("acp_antigravity_login_cancel", { handle })
-}
-
-/**
- * Clear the credential Antigravity is holding (through the CLI's ACP
- * `logout`), so the next sign-in can reach a different Google account.
- * Running Antigravity sessions end first, since they would write it back.
- */
-export async function acpAntigravitySignOut(): Promise<void> {
-  // The backend spawns `agy acp` and puts two requests to it, 30s each, after
-  // ending any sign-in still exchanging a code. The transport defaults — 60s
-  // on web, 30s through the remote-desktop proxy — could abort mid-way.
-  return getTransport().call(
-    "acp_antigravity_sign_out",
-    {},
-    { timeoutMs: 180_000 }
-  )
 }
 
 /**
@@ -5209,10 +5115,28 @@ export async function markConversationRead(
   })
 }
 
+/** The path of the agent's own worktree, when it stays because something in it
+ *  was changed. */
 export async function deleteConversation(
   conversationId: number
-): Promise<void> {
+): Promise<string | null> {
   return getTransport().call("delete_conversation", { conversationId })
+}
+
+/** The tree of agents a conversation is in; `null` when it is in none. */
+export async function getCollabTree(
+  conversationId: number
+): Promise<CollabTree | null> {
+  return getTransport().call("get_collab_tree", { conversationId })
+}
+
+export async function getCollabAtWork(): Promise<CollabAtWork> {
+  return getTransport().call("get_collab_at_work")
+}
+
+/** Stop an agent another one started, open or not, with those under it. */
+export async function stopCollabAgent(conversationId: number): Promise<void> {
+  return getTransport().call("stop_collab_agent", { conversationId })
 }
 
 /**
@@ -7360,10 +7284,9 @@ export async function completeSrnInstanceLogin(
 export interface DelegationSettings {
   enabled: boolean
   depth_limit: number
-  /** Per-parent byte budget (in MB) for the broker's in-memory cache of
-   * completed sub-agent result text. `0` = unlimited. */
-  completed_cache_max_mb: number
-  /** Optional per-agent overrides applied when codeg-mcp spawns a subagent.
+  /** How many agents of one conversation may run at once (1–64). */
+  parallel_limit: number
+  /** Optional per-agent overrides applied when an agent starts another one.
    * Keyed by `agent_type`. Missing entries mean "use agent defaults."
    * Leaving an entry out of a save removes it. */
   agent_defaults?: Partial<Record<AgentType, DelegationAgentDefaults>>

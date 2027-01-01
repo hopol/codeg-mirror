@@ -873,6 +873,7 @@ async fn an_answer_can_take_it_to_another_agent() {
         to: to.instance.clone(),
         model: to.model.clone(),
         stop_background_work: false,
+        keep_all: false,
         start: to.start.clone(),
     };
     assert!(stage.answer_all(&stop, action, true, Vec::new()).await[0].done);
@@ -904,6 +905,7 @@ async fn an_answer_goes_by_what_was_picked_when_it_was_given() {
         to: to.instance.clone(),
         model: None,
         stop_background_work: false,
+        keep_all: false,
         start: SwitchStart::default(),
     };
     for before in [None, Some(NextSource::new(to.instance.clone(), Some("gpt".to_owned())))] {
@@ -933,6 +935,7 @@ async fn an_agent_that_cannot_take_it_leaves_the_card_with_the_reason() {
         to: elsewhere(&stage).await,
         model: None,
         stop_background_work: false,
+        keep_all: false,
         start: SwitchStart::default(),
     };
     let live = stage.open(ONE).await;
@@ -958,7 +961,7 @@ async fn an_agent_that_cannot_take_it_leaves_the_card_with_the_reason() {
 /// The user picks `slug` in the conversation's menu.
 async fn picks(stage: &Stage, live: &FakeLive, slug: &str) -> MenuPick {
     let to = id(slug);
-    let picked = stage.stops.picked(live.conversation_id, &to, None, false);
+    let picked = stage.stops.picked(live.conversation_id, &to, None, false, false);
     picked.await.expect("picked")
 }
 
@@ -1292,6 +1295,7 @@ async fn the_user_can_say_now_or_think_again() {
         to: id(THREE),
         model: None,
         stop_background_work: true,
+        keep_all: false,
         start: SwitchStart::default(),
     };
     assert!(stage.answer(&stop, now).await.done);
@@ -1329,6 +1333,27 @@ async fn it_waits_for_the_reset_and_goes_on_there() {
     assert_eq!(stage.script().reads, [binding]);
     assert!(stage.script().switches.is_empty());
     stage.is_over(&live).await;
+}
+
+/// Another process on the same database runs its agents.
+#[tokio::test]
+async fn what_another_process_runs_goes_on_there() {
+    let stage = Stage::new(&[ONE]).await;
+    stage.when_out(WhenOut::WaitForReset).await;
+    let live = stage.open(ONE).await;
+    live.plays([Play::Fails(limit(Some(in_hours(2))))]);
+    live.say("fix it");
+    stage.waits(&live).await;
+    stage.script().elsewhere.push(live.conversation_id);
+    stage.later(Duration::hours(3));
+    stage.stops.resume_due().await;
+    calm().await;
+    assert_eq!(live.sent().len(), 1);
+    stage.waits(&live).await;
+
+    stage.script().elsewhere.clear();
+    stage.stops.resume_due().await;
+    assert_eq!(live.end().await, went_well(2));
 }
 
 /// Codex names no reset; its usage does.
